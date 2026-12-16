@@ -1,0 +1,15 @@
+{
+  "name": "racer3d",
+  "version": "1.1.1",
+  "private": true,
+  "description": "RACER 3D - a Three.js racing game running inside an Android WebView",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2019 --outfile=dist/bundle.js && cp src/index.html dist/"
+  },
+  "dependencies": {
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

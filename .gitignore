@@ -1,0 +1,12 @@
+# build output
+node_modules/
+dist/
+android/build/
+android/assets/
+*.apk
+
+# signing material is never committed
+*.jks
+*.keystore
+*.p12
+keystore.properties

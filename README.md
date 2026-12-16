@@ -1,22 +1,29 @@
-# RACER 3D — نموذج أولي
+# RACER 3D
 
-لعبة سباق 3D لأندرويد: Three.js داخل WebView، بدون أي مفاتيح أو خدمات مدفوعة.
+لعبة سباق 3D لأندرويد: Three.js جوّه WebView، من غير أي مفاتيح أو خدمات مدفوعة.
 
 ## التحميل
 APK من صفحة الإصدارات: https://github.com/moffr77/racer3d/releases/latest
 
-## الموجود في النموذج
-- طريق 3D حقيقي بمنحنيات ومرتفعات وميول في المنعطفات
-- عربية بمنظور خلفي (third-person) وكاميرا تتسع مع السرعة
-- تحكم لمس: يمين/شمال + بنزين + فرامل
-- عدّاد سرعة، زمن اللفة، أفضل لفة (محفوظة على الجهاز)
-- إضاءة وظلال، سماء غروب، أعمدة ذهبية، تأثير سرعة
-- هوية أسود وذهبي
+## الهيكل
+- `src/` كود اللعبة (Three.js + esbuild): `main.js` الحلقة والفيزياء والواجهة، `track.js` الطريق والبيئة،
+  `car.js` عربية اللاعب والعجل، `rivals.js` المنافسين، `city.js` المدينة، `levels.js` المراحل والتقدم،
+  `audio.js` طبقة الصوت (WebAudio)، `index.html` الواجهة كلها.
+- `src/assets.js`, `src/glbdata.js`, `src/sounds.js`, `src/car_pal.js` ملفات بيانات مولّدة (data URIs).
+  مش لازم تتعدّل بالإيد — بيتولّدوا من `tools/make-data.js` (شوف تحت).
+- `android/` مشروع APK بسيط: WebView واحدة بتحمّل `assets/index.html`.
 
 ## البناء
-- `src/` كود اللعبة (Three.js + esbuild)
-- `android/` مشروع APK بسيط (WebView)
-- 17 draw call و~12 ألف مثلث — مُعاير لـ60 فريم على موبايل متوسط
+```bash
+npm install                      # three@0.169.0 + esbuild
+./build.sh                       # يبني dist/ ثم APK موقّع في racer3d.apk
+```
+`build.sh` بيحتاج `JAVA_HOME` لـJDK 17 و`ANDROID_HOME` فيه build-tools 34 وplatform 34،
+و`RACER_KEYSTORE` + `RACER_KS_PASS` للتوقيع (المفتاح **مش** مرفوع على الريبو).
 
-## ملاحظات
-النموذج تجريبي: لا يوجد ذكاء اصطناعي للخصوم، ولا أصوات، ولا شاشات قوائم.
+## الأصول
+- three.js (MIT) وesbuild (MIT).
+- HDRI وأسفلت من Poly Haven (CC0).
+- موديل عربية اللاعب من أمثلة three.js (MIT)، وموديلات المنافسين من Kenney Car Kit (CC0).
+- كل الأصوات مولّدة محليًا بكود، مفيش أي ملف صوت خارجي.
+التفاصيل الكاملة والتراخيص في `CREDITS.md`.

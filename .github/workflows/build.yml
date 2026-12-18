@@ -1,0 +1,100 @@
+name: build
+
+# One build path, one version.
+# A clean clone runs `bash build.sh` and gets the APK this workflow publishes.
+# Signing comes from the RACER_SIGNING_B64 secret; with no secret the build still
+# succeeds and produces the same APK unsigned.
+# The publish job can only download the artifact built in its own run, so nothing
+# can be published without a build.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the built APK on the release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Android build-tools and platform
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if ! ls "$SDK"/build-tools/*/zipalign >/dev/null 2>&1 || ! ls "$SDK"/platforms/android-34/android.jar >/dev/null 2>&1; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+          fi
+          ls -d "$SDK"/build-tools/*/ | tail -1
+
+      - name: Build (no arguments)
+        env:
+          SIGNING_B64: ${{ secrets.RACER_SIGNING_B64 }}
+        run: bash build.sh
+
+      - name: Guard — VERSION, APK and tag must agree
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then bash tools/check-version.sh "${GITHUB_REF_NAME}"; else bash tools/check-version.sh; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifact
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: artifact
+          path: dist
+
+      - name: Guard again, on the APK that will be published
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then bash tools/check-version.sh "${GITHUB_REF_NAME}"; else bash tools/check-version.sh; fi
+
+      - name: Publish the APK on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v$(tr -d ' \n\r\t' < VERSION)"; fi
+          APK=$(ls dist/*.apk)
+          sha256sum "$APK"
+          if ! unzip -l "$APK" | grep -qE 'META-INF/.*\.(RSA|EC|DSA)'; then
+            echo "::error::the built APK is unsigned (no signing key in CI) — refusing to publish it over the signed release APK"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --notes "بناء آلي من ${{ github.sha }} — الـAPK خرج من build.sh على نسخة نضيفة من الريبو."
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size) \(.digest)"'

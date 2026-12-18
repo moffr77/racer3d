@@ -16,3 +16,11 @@ dist_before/
 dist_orig/
 *.idsig
 tunnel_pending.js.txt
+node_modules/
+android/assets/
+android/build/
+build/
+dist/
+*.apk
+*.idsig
+*.keystore

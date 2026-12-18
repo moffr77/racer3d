@@ -1,6 +1,6 @@
 {
   "name": "racer3d",
-  "version": "2.3.6",
+  "version": "2.3.7",
   "private": true,
   "description": "RACER 3D - a Three.js racing game running inside an Android WebView",
   "scripts": {

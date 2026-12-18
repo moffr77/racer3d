@@ -69,7 +69,10 @@ echo "[5/6] sign"
 mkdir -p dist
 APK="dist/racer3d-$V.apk"
 if [ -n "${SIGNING_B64:-}" ]; then
-  printf '%s' "$SIGNING_B64" | base64 -d > build/signing.bin
+  case "$SIGNING_B64" in
+    \{*) printf '%s' "$SIGNING_B64" > build/signing.bin ;;
+    *) printf '%s' "$SIGNING_B64" | base64 -d > build/signing.bin ;;
+  esac
   if python3 tools/read-signing.py build/signing.bin; then
     KS=build/ks.jks; KSPASS=file:build/kspass; KPASS=file:build/keypass; ALIAS=$(cat build/alias)
   elif [ -n "${KS_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then

@@ -10,3 +10,9 @@ android/assets/
 *.keystore
 *.p12
 keystore.properties
+
+# build snapshots and signing leftovers
+dist_before/
+dist_orig/
+*.idsig
+tunnel_pending.js.txt

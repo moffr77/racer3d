@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLB } from './glbdata.js';
 import { CAR_GLB } from './car_glb.js';
-import { CAR_PAL } from './car_pal.js';
 
 // Player car: Kenney "race" car (Car Kit 3.1, CC0) with its four wheels pulled
 // out into steer/spin rigs. The GLB is embedded as base64 so the page needs no
@@ -61,86 +60,66 @@ export function buildCar(scene) {
       // sit the tyres on the road
       model.position.y = -box.min.y * s;
 
-      // This GLB is a single mesh that carries a tiny palette texture: the
-      // body, glass, tyres and lights are all colour-coded by UV. Keep the
-      // palette map (dropping it turns the whole car one flat colour) and
-      // upgrade the material to a clearcoated paint so it reads as metal.
-      // The palette is a 64x4 strip of flat swatches. Any filtering blends
-      // neighbouring swatches and speckles the paint, so it is sampled exactly.
-      // A recoloured copy is used so the badge swatch matches the body.
-      const paletteMap = new THREE.TextureLoader().load('data:image/png;base64,' + CAR_PAL, (t) => {
-        t.magFilter = THREE.NearestFilter;
-        t.minFilter = THREE.NearestFilter;
-        t.generateMipmaps = false;
-        t.needsUpdate = true;
-        paintMat.map = t;
-        paintMat.needsUpdate = true;
-      });
-      const paintMat = new THREE.MeshPhysicalMaterial({
-        map: paletteMap, color: 0x8e0a12,
-        metalness: 0.45, roughness: 0.36, envMapIntensity: 0.72,
+      // This GLB is a single mesh that carries a tiny palette texture: body,
+      // glass, tyres and lights are all colour-coded by UV swatch. Sampling that
+      // texture aliases into colour noise on the big flat panels (the roof) at
+      // any distance, and no filtering setting fixes it. So the triangles are
+      // split into material groups by their swatch and each group gets a plain
+      // material instead: no texture, no noise, and the lights and glass read as
+      // their own surfaces.
+      const bodyMat = new THREE.MeshPhysicalMaterial({
+        color: 0x8e0a12, metalness: 0.45, roughness: 0.36, envMapIntensity: 0.72,
         clearcoat: 0.9, clearcoatRoughness: 0.14,
       });
+      const glassMat = new THREE.MeshPhysicalMaterial({
+        color: 0x0a0e14, metalness: 0.25, roughness: 0.07, envMapIntensity: 1.2,
+        clearcoat: 1, clearcoatRoughness: 0.04,
+      });
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0xa9b2bc, metalness: 0.95, roughness: 0.3 });
+      const trimMat = new THREE.MeshStandardMaterial({ color: 0x15171b, metalness: 0.4, roughness: 0.62 });
+      const headMat = new THREE.MeshStandardMaterial({
+        color: 0xdfe9ff, emissive: 0xcfe4ff, emissiveIntensity: 1.1, roughness: 0.32,
+      });
+      const tailMat = new THREE.MeshStandardMaterial({
+        color: 0x3a0308, emissive: 0xff2233, emissiveIntensity: 1.6, roughness: 0.4,
+      });
+      const matList = [bodyMat, glassMat, metalMat, trimMat, headMat, tailMat];
+      // palette swatches: 13 glass, 10/11 lamp lenses, 1/5 red lenses,
+      // 2/3/4/9 chrome, 6/7 dark plastic, everything else body paint (this also
+      // covers the badge swatch, so no emblem is drawn, and the transparent
+      // fender swatch, which used to draw as a black patch)
+      const swatchMat = (sw) => {
+        if (sw === 13) return 1;
+        if (sw === 10 || sw === 11) return 4;
+        if (sw === 1 || sw === 5) return 5;
+        if (sw === 2 || sw === 3 || sw === 4 || sw === 9) return 2;
+        if (sw === 6 || sw === 7) return 3;
+        return 0;
+      };
       model.traverse((o) => {
         if (!o.isMesh) return;
         o.castShadow = true;
         o.receiveShadow = false;
-        o.material = paintMat;
-        // the manufacturer emblem is a small raised decal in the middle of the
-        // nose. It is dropped from the geometry so no trademark is drawn
-        // anywhere: badge-coloured triangles plus the light decal swatches that
-        // sit inside a small box around the nose badge.
         const geo = o.geometry, idx = geo.index, uvA = geo.attributes.uv;
-        const pA = geo.attributes.position;
-        if (!idx || !uvA || !pA) return;
-        group.updateMatrixWorld(true);
-        const toGroup = new THREE.Matrix4().copy(group.matrixWorld).invert().multiply(o.matrixWorld);
-        const v = new THREE.Vector3();
-        const keep = [];
+        if (!idx || !uvA) { o.material = bodyMat; return; }
+        const buckets = matList.map(() => []);
         for (let i = 0; i < idx.count; i += 3) {
-          const a = idx.getX(i), b2 = idx.getX(i + 1), c2 = idx.getX(i + 2);
-          const sw = Math.floor(uvA.getX(a) * 16);
-          // the nose shield is a small decal: it uses the badge swatch (14) plus
-          // the accent swatches (13, 10, 3) on its own vertices, so the whole
-          // triangle is dropped when any corner sits in the nose box
-          let drop = false;
-          for (let k = 0; k < 3 && !drop; k++) {
-            const ai = idx.getX(i + k);
-            const s2 = Math.floor(uvA.getX(ai) * 16);
-            if (s2 === 14) drop = true;
-            else if (s2 === 13 || s2 === 10 || s2 === 3) {
-              v.set(pA.getX(ai), pA.getY(ai), pA.getZ(ai)).applyMatrix4(toGroup);
-              drop = v.z > 1.35 && Math.abs(v.x) < 0.40 && v.y > 0.05 && v.y < 0.60;
-            }
-          }
-          if (drop) continue;
-          keep.push(a, b2, c2);
+          const a = idx.getX(i);
+          buckets[swatchMat(Math.floor(uvA.getX(a) * 16))].push(a, idx.getX(i + 1), idx.getX(i + 2));
         }
-        if (keep.length !== idx.count) geo.setIndex(keep);
-
-        // The fender inserts are painted with the palette's transparent swatch,
-        // and this material is opaque, so they drew as two black patches on the
-        // hood. Repaint those triangles with the body swatch.
-        const bodyU = (12 + 0.5) / 16;
-        for (let i = 0; i < idx.count; i += 3) {
-          let fix = false;
-          for (let k = 0; k < 3; k++) {
-            const ai = idx.getX(i + k);
-            if (Math.floor(uvA.getX(ai) * 16) !== 15) continue;
-            v.set(pA.getX(ai), pA.getY(ai), pA.getZ(ai)).applyMatrix4(toGroup);
-            if (v.z > 0.85 && v.z < 2.0 && Math.abs(v.x) > 0.2 && Math.abs(v.x) < 1.05 && v.y > 0.42) fix = true;
-          }
-          if (!fix) continue;
-          for (let k = 0; k < 3; k++) uvA.setX(idx.getX(i + k), bodyU);
-        }
-        uvA.needsUpdate = true;
-
-        // The model ships small decal plates on the flanks and arches. Their
-        // palette rows include a fully transparent swatch, and this material is
-        // opaque, so they were drawing as hard black patches on the fenders.
-        // They are decoration only, so hide them.
-        const triCount = geo.index ? geo.index.count / 3 : pA.count / 3;
-        if (triCount > 4 && triCount <= 220) o.visible = false;
+        const flat = new Uint32Array(idx.count);
+        geo.clearGroups();
+        const order = [];
+        let start2 = 0;
+        buckets.forEach((tris, m) => {
+          if (!tris.length) return;
+          order.push(m);
+          geo.addGroup(start2, tris.length, order.length - 1);
+          flat.set(tris, start2);
+          start2 += tris.length;
+        });
+        geo.setIndex(new THREE.BufferAttribute(flat.subarray(0, start2), 1));
+        o.material = order.map((m) => matList[m]);
       });
 
       // pull the wheels out into steer (pivot) + spin (spinner) rigs
@@ -208,15 +187,8 @@ export function buildCar(scene) {
         wheels.push({ pivot, mesh: spinner, front });
       }
 
-      // lights so the car reads as a car from the chase camera
-      const wb = new THREE.Box3().setFromObject(model);
-      const tailMat = new THREE.MeshStandardMaterial({
-        color: 0x3a0308, emissive: 0xff2233, emissiveIntensity: 4.5, roughness: 0.4,
-      });
-      const headMat = new THREE.MeshStandardMaterial({
-        color: 0xdfe9ff, emissive: 0xcfe4ff, emissiveIntensity: 2.0, roughness: 0.35,
-      });
-      // the sports-car model has its own tail/head light meshes, so no extra bars
+      // the lights are part of the material split above; main.js drives their
+      // emissive intensity (brake lights, headlights)
       api.tailMat = tailMat;
       api.headMat = headMat;
       api.ready = true;

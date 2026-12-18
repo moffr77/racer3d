@@ -1,12 +1,14 @@
 {
   "name": "racer3d",
-  "version": "1.1.1",
+  "version": "2.3.6",
   "private": true,
   "description": "RACER 3D - a Three.js racing game running inside an Android WebView",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2019 --outfile=dist/bundle.js && cp src/index.html dist/"
+    "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2019 --outfile=dist/bundle.js && esbuild src/fallback.js --bundle --minify --format=iife --target=es2019 --outfile=dist/fallback.js && cp src/index.html dist/",
+    "test:digits": "node test/digits.mjs"
   },
   "dependencies": {
+    "puppeteer-core": "^26.2.0",
     "three": "^0.169.0"
   },
   "devDependencies": {

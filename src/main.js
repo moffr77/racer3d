@@ -7,18 +7,34 @@ import { buildCity } from './city.js';
 import { buildCar } from './car.js';
 import { buildRivals, resetRivals, updateRivals } from './rivals.js';
 import { makeLevels, loadProgress, saveProgress, scoreRun, isWin } from './levels.js';
+import { cardArt } from './cardart.js';
+import { MOODS, moodForLevel } from './mood.js';
 import { sfx } from './audio.js';
 import { ASSETS } from './assets.js';
 
 // ---------------------------------------------------------------- renderer
 const canvas = document.getElementById('c');
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: false,
-  alpha: false,
-  powerPreference: 'high-performance',
-  stencil: false,
-});
+// A device without WebGL, or one whose driver refuses a context, throws right
+// here. Catch it and hand a real message to the boot screen instead of dying
+// with a blank canvas.
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: false,
+    alpha: false,
+    powerPreference: 'high-performance',
+    stencil: false,
+  });
+} catch (err) {
+  if (window.__racerFatal) {
+    window.__racerFatal(
+      'جهازك مش بيدعم الرسومات المطلوبة',
+      'اللعبة محتاجة WebGL للرسومات ثلاثية الأبعاد. جرّب تحديث «Android System WebView» من Google Play، أو العب بالوضع المبسّط.',
+      (err && err.message ? err.message : 'WebGL context could not be created'));
+  }
+  throw err;
+}
 renderer.setClearColor(0x05060f, 1);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -26,8 +42,41 @@ renderer.toneMappingExposure = 0.98;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 
+// ---- WebGL context loss -------------------------------------------------
+// A driver reset or a backgrounded app can take the context away. Without
+// these two handlers the canvas stays black while the race keeps running
+// invisibly. Here the race stops gently and picks up where it was when the
+// context comes back; if it never comes back the player can switch to the
+// Canvas-2D mode from the message.
+let contextLost = false;
+canvas.addEventListener('webglcontextlost', (e) => {
+  // preventDefault is what allows the browser to restore the context at all
+  if (e && e.preventDefault) e.preventDefault();
+  contextLost = true;
+  try {
+    state.freeze = true;
+    window.__racerLostWasRacing = race.mode === 'race';
+    if (race.mode === 'race') race.mode = 'paused';
+    const box = document.getElementById('glLost');
+    if (box) box.classList.add('show');
+    if (typeof sfx.music === 'function') sfx.music(false);
+  } catch (err) { /* the message still shows */ }
+}, false);
+
+canvas.addEventListener('webglcontextrestored', () => {
+  contextLost = false;
+  try {
+    state.freeze = false;
+    const box = document.getElementById('glLost');
+    if (box) box.classList.remove('show');
+    if (window.__racerLostWasRacing) { race.mode = 'race'; window.__racerLostWasRacing = false; }
+    resize();
+    if (SET.music) sfx.music(true);
+  } catch (err) { /* keep playing */ }
+}, false);
+
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x151834, 120, 640);
+scene.fog = new THREE.Fog(0x1b1d14, 90, 430);
 
 // environment for the metallic paint
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -58,6 +107,13 @@ const skyMat = new THREE.ShaderMaterial({
     uMid: { value: new THREE.Color(0x241a4e) },
     uHorizon: { value: new THREE.Color(0xff3d7a) },
     uSun: { value: SUN_DIR.clone() },
+    // per-mood sky weights; the defaults are exactly the shipped night look
+    uGlow: { value: 0.35 },     // cyan city glow near the horizon
+    uSunGlow: { value: 0.30 },  // warm halo around the sun
+    uSunDisc: { value: 2.2 },   // the sun disc itself
+    uCloud: { value: 0.35 },    // thin cloud bands
+    uStar: { value: 0.9 },      // stars
+    uWarm: { value: 0.18 },     // warm band right at the horizon
   },
   vertexShader: `
     varying vec3 vDir;
@@ -68,6 +124,7 @@ const skyMat = new THREE.ShaderMaterial({
     }`,
   fragmentShader: `
     uniform vec3 uTop; uniform vec3 uMid; uniform vec3 uHorizon; uniform vec3 uSun;
+    uniform float uGlow; uniform float uSunGlow; uniform float uSunDisc; uniform float uCloud; uniform float uStar; uniform float uWarm;
     varying vec3 vDir;
     void main() {
       float h = clamp(vDir.y, -1.0, 1.0);
@@ -75,27 +132,44 @@ const skyMat = new THREE.ShaderMaterial({
       col = mix(col, uTop, smoothstep(0.20, 0.85, h));
       float d = max(dot(normalize(vDir), normalize(uSun)), 0.0);
       // city glow: magenta near the horizon, cyan higher up
-      col += vec3(0.18, 0.55, 0.95) * pow(1.0 - abs(h), 9.0) * 0.35;
-      col += uHorizon * pow(d, 5.0) * 0.30;
-      col += vec3(0.9, 0.95, 1.0) * pow(d, 2600.0) * 2.2;
+      col += vec3(0.18, 0.55, 0.95) * pow(1.0 - abs(h), 9.0) * uGlow;
+      col += uHorizon * pow(d, 5.0) * uSunGlow;
+      col += vec3(0.9, 0.95, 1.0) * pow(d, 2600.0) * uSunDisc;
       vec3 sd = normalize(vDir);
-      // thin cloud bands near the horizon
-      float band = sin(sd.x * 5.0 + sd.z * 3.0) * 0.5 + 0.5;
-      float cl = smoothstep(0.03, 0.16, h) * (1.0 - smoothstep(0.10, 0.34, h));
-      col += vec3(0.5, 0.32, 0.18) * cl * band * 0.35;
+      // dusk cloud: two soft layers, one long and one broken, so the sky is not a
+      // plain two-stop gradient with a hard horizon
+      float c1 = sin(sd.x * 3.1 + sd.z * 1.7) * 0.5 + 0.5;
+      float c2 = sin(sd.x * 7.9 - sd.z * 4.3 + 1.7) * 0.5 + 0.5;
+      float band = pow(c1 * 0.65 + c2 * 0.35, 1.6);
+      float cl = smoothstep(0.02, 0.10, h) * (1.0 - smoothstep(0.22, 0.62, h));
+      col += vec3(0.62, 0.42, 0.34) * cl * band * (uCloud + 0.5);
+      col += vec3(0.42, 0.26, 0.30) * cl * (1.0 - band) * 0.35;
+      // haze sitting on the horizon line, so distant towers stand in air
+      col += vec3(0.30, 0.17, 0.20) * pow(1.0 - smoothstep(0.0, 0.09, abs(h)), 2.0);
       // sparse stars high up
       vec3 cell = floor(sd * 220.0);
       float hs = fract(sin(dot(cell, vec3(12.9898, 78.233, 45.164))) * 43758.5453);
       float star = smoothstep(0.9975, 1.0, hs) * smoothstep(0.25, 0.75, sd.y);
-      col += vec3(1.0, 0.96, 0.88) * star * 0.9;
-      col += vec3(0.9, 0.7, 0.4) * pow(1.0 - abs(h), 22.0) * 0.18;
+      col += vec3(1.0, 0.96, 0.88) * star * uStar;
+      col += vec3(0.9, 0.7, 0.4) * pow(1.0 - abs(h), 22.0) * uWarm;
       // colours are in linear working space: encode back to sRGB for display
       gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(0.4545)), 1.0);
     }`,
 });
-const sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 20, 12), skyMat);
+// The dome used to be a fixed 2400 m sphere at the world origin while the
+// camera far plane sits at 1500 m, so everything past the far plane was clipped
+// away and the sky lost its far half: a straight cut across the whole width,
+// navy on one side and dusk on the other. The dome is now a unit sphere pinned
+// to the camera and scaled inside the far plane, drawn first with no depth test.
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), skyMat);
 sky.frustumCulled = false;
+sky.renderOrder = -1;
+skyMat.depthTest = false;
 scene.add(sky);
+function followSky() {
+  sky.position.copy(camera.position);
+  sky.scale.setScalar(camera.far * 0.9);
+}
 
 // ---------------------------------------------------------------- lights
 const hemi = new THREE.HemisphereLight(0x7f9fd8, 0x1a1626, 0.8);
@@ -136,16 +210,25 @@ const contactShadow = (() => {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const g = c.getContext('2d');
-  const rg = g.createRadialGradient(64, 64, 6, 64, 64, 62);
-  rg.addColorStop(0, 'rgba(0,0,0,0.85)');
-  rg.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+  // a soft core with a firm edge: at 0.45 through the middle the shadow only
+  // darkened the road by ~12% and could not be seen at all under the car
+  const rg = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  rg.addColorStop(0, 'rgba(0,0,0,0.96)');
+  rg.addColorStop(0.42, 'rgba(0,0,0,0.86)');
+  rg.addColorStop(0.74, 'rgba(0,0,0,0.42)');
   rg.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = rg;
   g.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(c);
+  // The road carries polygonOffset -2 to keep its markings off the tarmac, which
+  // wins the depth test against a shadow 3.5 cm above it: the car had no contact
+  // shadow at all. Sit it higher and give it its own offset so it always wins.
   const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.1, 6.0),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.75 }),
+    new THREE.PlaneGeometry(4.2, 7.4),
+    new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, depthWrite: false, opacity: 1.0,
+      polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
+    }),
   );
   mesh.rotation.x = -Math.PI / 2;
   mesh.renderOrder = 2;
@@ -163,7 +246,7 @@ let level = levels[Math.max(0, Math.min(progress.unlocked - 1, levels.length - 1
 const rivals = buildRivals(scene, RIVAL_MAX, track.samples, track.N, track.halfWidth);
 const race = {
   started: false, time: 0, over: false, position: 1, playerTime: 0,
-  crashed: false, mode: 'menu', bestLap: null,
+  crashed: false, mode: 'menu', bestLap: null, timedOut: false,
 };
 
 // ---------------------------------------------------------------- tyre dust
@@ -411,22 +494,79 @@ const elStreaks = document.getElementById('streaks');
 const mapCanvas = document.getElementById('minimap');
 const mapCtx = mapCanvas ? mapCanvas.getContext('2d') : null;
 
-function fmt(t) {
-  if (t == null || !isFinite(t)) return '--:--.--';
-  const m = Math.floor(t / 60);
-  const s2 = t - m * 60;
-  return (m > 0 ? m + ':' : '') + (s2 < 10 ? '0' : '') + s2.toFixed(2);
+// HUD numbers are Latin digits (0-9): at phone sizes the Arabic-Indic zero is a
+// bare dot and «٥» is a small ring, so a lone «٠» read as a broken glyph. Arabic
+// text keeps its own numerals in prose; game numbers stay Latin.
+function ar(v) {
+  return String(v);
+}
+
+// ONE clock formatter for every time the player reads (HUD countdown, result
+// time, best lap, lap toast). Minutes and seconds are separate fields and each
+// carries its own unit, so a line scanned right-to-left can never read the
+// seconds field as "87": the old "3:08.78" looked like 87.80:3 to an RTL reader.
+function clockParts(t) {
+  if (t == null || !isFinite(t)) return null;
+  const total = Math.max(0, t);
+  const m = Math.floor(total / 60);
+  let s = Math.floor(total - m * 60);
+  let cs = Math.round((total - m * 60 - s) * 100);
+  if (cs >= 100) { cs -= 100; s += 1; }
+  const mm = s >= 60 ? m + 1 : m;
+  const ss = s >= 60 ? 0 : s;
+  return { m: mm, s: ss, cs };
+}
+
+function clockText(t, withCs) {
+  const p = clockParts(t);
+  if (!p) return '--';
+  const two = (v) => (v < 10 ? '0' : '') + v;
+  const sec = ar(two(p.s)) + (withCs ? ('.' + two(p.cs)) : '');
+  return (p.m > 0 ? ar(p.m) + ' د ' : '') + sec + ' ث';
+}
+
+// result-screen clock: minutes:seconds with a colon. «٥٠ ث» read as a lone dot
+// at small sizes, and the colon keeps the two fields apart on every screen.
+function scoreClock(t) {
+  const total = Math.max(0, Math.round(t));
+  const m = Math.floor(total / 60), sec = total % 60;
+  // under a minute: «٤٨ ث» with no leading zero field. The Arabic-Indic zero is
+  // a dot, so «٠:٤٨» read as «:٤٨» on a phone screen.
+  if (m === 0) return ar(sec) + '<span class="u">ث</span>';
+  return ar(m) + '<span class="u">د</span>' + ar(sec) + '<span class="u">ث</span>';
+}
+
+function clockHTML(t, withCs) {
+  const p = clockParts(t);
+  if (!p) return '<span class="tn">--</span>';
+  const two = (v) => (v < 10 ? '0' : '') + v;
+  // «3د4ث» was the HUD countdown: the unit letters sit at 0.6em of a 3.2vmin
+  // field, about 7 px on a phone, and read as punctuation. The field is isolated
+  // LTR, so a colon holds the two numbers apart with no direction risk, and the
+  // unit letters are gone from the countdown.
+  return '<span class="tn">' + ar(p.m) + '</span>'
+    + '<span class="tsep">:</span>'
+    + '<span class="tn">' + ar(two(p.s)) + '</span>'
+    + (withCs ? '<span class="tcs">' + ar('\u066B' + two(p.cs)) + '</span>' : '');
 }
 
 function hud() {
-  elSpeed.textContent = String(Math.round(state.speed * 3.6));
-  elTime.textContent = fmt(race.time);
-  elPosNum.textContent = race.position + '/' + (level.rivals + 1);
+  // every number in the HUD is Arabic-Indic. A counter shows the digit «٠»: the
+  // word «صفر» belongs in prose, and inside a gauge it reads as a label, not a
+  // number.
+  const kmh = Math.round(state.speed * 3.6);
+  elSpeed.textContent = ar(kmh);
+  // the clock is the stage limit counting down: it starts at a real number
+  // instead of four Arabic-Indic zeros, which render as four dots
+  const left = Math.max(0, (level.timeLimit || 0) - race.time);
+  elTime.innerHTML = clockHTML(left, false);
+  elTime.classList.toggle('low', left <= 15);
+  elPosNum.textContent = ar(race.position) + '/' + ar(level.rivals + 1);
   if (elHit) elHit.style.opacity = (state.flash || 0).toFixed(2);
   if (elWheel) elWheel.style.transform = 'rotate(' + (state.steerSmooth * 120).toFixed(1) + 'deg)';
   if (elGas) elGas.classList.toggle('down', !!input.throttle);
   if (elBrake) elBrake.classList.toggle('down', !!input.brake);
-  elLapNum.textContent = Math.min(state.lap + 1, level.laps) + '/' + level.laps;
+  elLapNum.textContent = ar(Math.min(state.lap + 1, level.laps)) + '/' + ar(level.laps);
 }
 
 // ---- minimap
@@ -527,7 +667,9 @@ function step(dt, dtReal) {
     let aerr = desired - state.heading;
     while (aerr > Math.PI) aerr -= Math.PI * 2;
     while (aerr < -Math.PI) aerr += Math.PI * 2;
-    input.rawSteer = clamp(aerr * 2.2, -1, 1);
+    // the yaw model applies -steer, so the demo driver has to negate the error
+    // or it steers away from the road and grinds along the barrier
+    input.rawSteer = clamp(-aerr * 2.2, -1, 1);
     input.throttle = 1;
     input.brake = 0;
   }
@@ -672,7 +814,7 @@ function step(dt, dtReal) {
   );
   car.group.position.copy(state.pos);
   car.group.quaternion.slerp(q, 1 - Math.exp(-dt * 14));
-  contactShadow.position.set(state.pos.x, state.pos.y + 0.035, state.pos.z);
+  contactShadow.position.set(state.pos.x, state.pos.y + 0.07, state.pos.z);
   contactShadow.rotation.y = state.heading;
 
   // wheels
@@ -704,13 +846,22 @@ function step(dt, dtReal) {
       const lapT = now - state.lapStart;
       state.lap += 1;
       race.bestLap = Math.min(race.bestLap == null ? Infinity : race.bestLap, lapT);
-      if (state.best == null || lapT < state.best) {
+      // state.best is the all-time best lap, kept across races. A first lap with
+      // no previous record is saved silently; only a lap that beats a real
+      // previous best is announced as a record.
+      const prevBest = state.best;
+      if (prevBest == null) {
         state.best = lapT;
         try { localStorage.setItem('racer3d_best', String(lapT)); } catch (e) {}
-        showToast('أفضل لفة! ' + fmt(lapT));
+      } else if (lapT < prevBest) {
+        state.best = lapT;
+        try { localStorage.setItem('racer3d_best', String(lapT)); } catch (e) {}
+        showToast('أفضل لفة! ' + clockText(lapT, false));
       } else {
-        showToast('لفة ' + fmt(lapT));
+        showToast('لفة ' + clockText(lapT, false));
       }
+      sfx.lap();
+      buzz(18);
       state.lapStart = now;
     }
   }
@@ -731,11 +882,16 @@ function step(dt, dtReal) {
     if (state.lap >= level.laps) {
       race.playerTime = race.time;
       finishLevel();
+    } else if (race.time >= level.timeLimit) {
+      // the clock is real: run out of time and the race ends here
+      race.timedOut = true;
+      race.playerTime = race.time;
+      finishLevel();
     }
   }
 
   // sun + shadow frustum follow the car
-  sun.position.set(state.pos.x - 60, state.pos.y + 105, state.pos.z - 130);
+  sun.position.set(state.pos.x + mood.sunOffset.x, state.pos.y + mood.sunOffset.y, state.pos.z + mood.sunOffset.z);
   sun.target.position.copy(state.pos);
   sun.target.updateMatrixWorld();
 
@@ -808,9 +964,13 @@ function step(dt, dtReal) {
   updateDust(dt, speedFrac);
 
   // speed streaks
-  streakMat.opacity = clamp((speedFrac - 0.55) / 0.45, 0, 1) * 0.30;
+  // the camera-attached streak plane also painted over the grass and sky: the
+  // speed feel comes from the FOV and the dust instead.
+  streakMat.opacity = 0;
   streak.rotation.z += dt * 0.6;
-  elStreaks.style.opacity = (clamp((speedFrac - 0.5) / 0.5, 0, 1) * 0.35).toFixed(2);
+  // the full-screen streak overlay is gone: it painted over the sky, the city and
+  // the grass, and read as scratches on the lens. The in-scene streak mesh stays.
+  elStreaks.style.opacity = '0';
 
   // lap flash
   if (state.lapFlash > 0) {
@@ -824,7 +984,7 @@ const elLevelScreen = document.getElementById('levelScreen');
 const elSettings = document.getElementById('settingsScreen');
 
 // ---------------------------------------------------------------- settings
-const SET_DEF = { sfx: 0.8, music: false, quality: 'auto', vib: true, steer: 1 };
+const SET_DEF = { sfx: 0.8, music: true, musicVol: 0.5, quality: 'auto', vib: true, steer: 1 };
 const SET = Object.assign({}, SET_DEF);
 try {
   const raw = localStorage.getItem('racer3d.settings');
@@ -842,6 +1002,7 @@ function buzz(ms) {
 
 function applySet() {
   sfx.setVolume(SET.sfx);
+  sfx.setMusicVolume(SET.musicVol == null ? 0.5 : SET.musicVol);
   sfx.music(SET.music);
   // 'mid' drops shadows and post-processing: the two heaviest things on a weak phone
   if (sun) sun.castShadow = SET.quality !== 'mid';
@@ -860,6 +1021,17 @@ function applySet() {
   if (vb) { vb.textContent = SET.vib ? 'مفتوح' : 'مقفول'; vb.classList.toggle('on', SET.vib); }
   const sb = document.getElementById('setSteer');
   if (sb) sb.value = String(Math.round((SET.steer || 1) * 100));
+  const mv = document.getElementById('setMusicVol');
+  if (mv) mv.value = String(Math.round((SET.musicVol == null ? 0.5 : SET.musicVol) * 100));
+  const pf = document.getElementById('setPerf');
+  if (pf) pf.textContent = SET.perf ? 'مفتوحة' : 'مقفولة';
+  const sv = (id, v) => {
+    const e = document.getElementById(id);
+    if (e) e.innerHTML = '<span class="sv">' + ar(Math.round(v)) + '</span><span class="su">٪</span>';
+  };
+  sv('setSfxVal', (SET.sfx == null ? 0.8 : SET.sfx) * 100);
+  sv('setMusicVolVal', (SET.musicVol == null ? 0.5 : SET.musicVol) * 100);
+  sv('setSteerVal', (SET.steer == null ? 1 : SET.steer) * 100);
   const q = document.getElementById('setQuality');
   if (q) {
     for (const b of q.querySelectorAll('button')) b.classList.toggle('on', b.dataset.q === SET.quality);
@@ -888,7 +1060,8 @@ const btnNext = document.getElementById('btnNext');
 
 function starsHtml(n) {
   let h = '';
-  for (let i = 0; i < 3; i++) h += i < n ? '<i>★</i>' : '★';
+  // earned stars are solid, missing ones are hollow, so the difference reads at a glance
+  for (let i = 0; i < 3; i++) h += i < n ? '<i>\u2605</i>' : '\u2606';
   return h;
 }
 
@@ -896,7 +1069,11 @@ function renderLevels() {
   if (!elGrid) return;
   elGrid.innerHTML = '';
   const done = Object.keys(progress.stars).filter((k) => progress.stars[k] > 0).length;
-  if (elProgressTxt) elProgressTxt.textContent = done + ' / ' + levels.length;
+  // Arabic-Indic digits are bidi class AN and reverse inside an RTL line, so
+  // each number gets its own isolated span: the counter always reads 0 / 50.
+  if (elProgressTxt) {
+    elProgressTxt.innerHTML = '<span class="pc">خلصت</span><span>' + ar(done) + '</span><span>/</span><span>' + ar(levels.length) + '</span>';
+  }
   const tierName = ['مبتدئ', 'محترف', 'خبير', 'أسطورة'];
   for (const lv of levels) {
     const locked = lv.n > progress.unlocked;
@@ -905,99 +1082,28 @@ function renderLevels() {
     d.className = 'lv t' + lv.tier + (locked ? ' locked' : '') +
       (lv.n === progress.unlocked ? ' next' : '') + (st ? ' done' : '');
     d.style.backgroundImage = 'url(' + cardArt(lv.tier, lv.n) + ')';
-    const chal = lv.kind === 'time' ? 'وقت' : lv.kind === 'clean' ? 'بدون تصادم' : 'مركز ' + lv.place;
+    // «مركز 3» on its own did not say what it wanted: it is a finishing
+    // position, and on the first levels the target is simply to finish, which
+    // the same words made look like a real requirement.
+    const chal = lv.kind === 'time' ? 'وقت' : lv.kind === 'clean' ? 'بدون تصادم'
+      : lv.place > lv.rivals ? 'خلص السباق' : lv.place === 1 ? 'فوز' : 'مركز ' + ar(lv.place) + ' أو أحسن';
     const lockSvg = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="#dff0ff" stroke-width="2.1" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2" fill="rgba(8,12,24,.85)"/><path d="M8.4 10.5V8a3.6 3.6 0 0 1 7.2 0v2.5"/></svg>';
     d.innerHTML = '<div class="scrim"></div>' +
       '<div class="tierTag">' + (tierName[lv.tier - 1] || '') + '</div>' +
-      '<div class="n">' + lv.n + '</div>' +
+      '<div class="n">' + ar(lv.n) + '</div>' +
       '<div class="meta"><span class="t">' + chal + '</span>' +
       '<span class="stars">' + starsHtml(st) + '</span></div>' +
       (locked ? '<div class="lock">' + lockSvg + '</div>' : '');
-    if (!locked) d.addEventListener('pointerdown', (e) => { e.preventDefault(); startLevel(lv.n); });
+    if (!locked) d.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (racerMode() === 'soft') { startSoftAt(lv.n); return; }
+      startLevel(lv.n);
+    });
     elGrid.appendChild(d);
   }
 }
 
 // one skyline "poster" per difficulty tier, drawn once and reused on the cards
-const cardArts = {};
-function cardArt(tier, n) {
-  const key = tier + ':' + n;
-  if (cardArts[key]) return cardArts[key];
-  const W = 256, H = 160;
-  const c = document.createElement('canvas');
-  c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  const skies = {
-    1: ['#071a33', '#0e3a63', '#2a86bd'],
-    2: ['#160c33', '#3a1560', '#b02a8a'],
-    3: ['#25081f', '#5a0f45', '#d63b6a'],
-    4: ['#2a1206', '#6a2a08', '#e8a03a'],
-  };
-  const sky = skies[tier] || skies[1];
-  const grd = g.createLinearGradient(0, 0, 0, H);
-  grd.addColorStop(0, sky[0]);
-  grd.addColorStop(0.58, sky[1]);
-  grd.addColorStop(1, sky[2]);
-  g.fillStyle = grd;
-  g.fillRect(0, 0, W, H);
-  const gl = g.createRadialGradient(W / 2, H * 0.72, 3, W / 2, H * 0.72, W * 0.75);
-  gl.addColorStop(0, 'rgba(255,255,255,0.30)');
-  gl.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = gl;
-  g.fillRect(0, 0, W, H);
-  // skyline
-  let seed = (n || 1) * 7919 + tier * 131 + 13;
-  const r = function () {
-    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  let x = -8;
-  while (x < W + 12) {
-    const w = 11 + r() * 24;
-    const h = 24 + r() * 74;
-    const y = H * 0.72 - h;
-    g.fillStyle = 'rgba(5,9,22,0.94)';
-    g.fillRect(x, y, w, h);
-    for (let wy = y + 4; wy < H * 0.72 - 3; wy += 6) {
-      for (let wx = x + 3; wx < x + w - 3; wx += 5) {
-        if (r() > 0.52) {
-          g.fillStyle = r() > 0.5 ? 'rgba(185,228,255,0.95)' : 'rgba(255,214,150,0.9)';
-          g.fillRect(wx, wy, 2.2, 2.6);
-        }
-      }
-    }
-    x += w + 2 + r() * 7;
-  }
-  // road with glowing edges
-  g.fillStyle = '#080b16';
-  g.beginPath();
-  g.moveTo(W * 0.29, H * 0.72);
-  g.lineTo(W * 0.71, H * 0.72);
-  g.lineTo(W * 1.1, H);
-  g.lineTo(W * -0.1, H);
-  g.closePath();
-  g.fill();
-  g.strokeStyle = 'rgba(232,245,255,0.85)';
-  g.lineWidth = 2;
-  g.setLineDash([9, 11]);
-  g.beginPath();
-  g.moveTo(W * 0.5, H * 0.74);
-  g.lineTo(W * 0.5, H);
-  g.stroke();
-  g.setLineDash([]);
-  g.strokeStyle = tier === 4 ? 'rgba(255,205,95,0.95)' : 'rgba(120,235,255,0.95)';
-  g.lineWidth = 3;
-  g.shadowColor = g.strokeStyle;
-  g.shadowBlur = 12;
-  g.beginPath(); g.moveTo(W * 0.29, H * 0.72); g.lineTo(W * -0.1, H); g.stroke();
-  g.beginPath(); g.moveTo(W * 0.71, H * 0.72); g.lineTo(W * 1.1, H); g.stroke();
-  g.shadowBlur = 0;
-  const url = c.toDataURL('image/jpeg', 0.84);
-  cardArts[key] = url;
-  return url;
-}
 
 function showMenu() {
   race.mode = 'menu';
@@ -1011,6 +1117,7 @@ function showMenu() {
 }
 
 function startLevel(n) {
+  try { sessionStorage.setItem('racer3d_lastLevel', JSON.stringify({ n, ts: Date.now() })); } catch (e) {}
   sfx.init(); sfx.engine(true);
   sfx.music(false);
   const lv = levels[Math.max(0, Math.min(n - 1, levels.length - 1))];
@@ -1029,7 +1136,6 @@ function startLevel(n) {
   race.count = 3.0;
   race.countN = 4;
   state.lapStart = 0;
-  state.best = null;
   state.steerSmooth = 0;
   state.camYaw = state.heading;
   state.holdT = 0;
@@ -1039,10 +1145,12 @@ function startLevel(n) {
   resetRivals(rivals, S, N, 0);
   for (const r of rivals) if (!r.active) r.mesh.visible = false;
 
+  applyMood(moodForLevel(lv.n));
   race.over = false;
   race.time = 0;
   race.bestLap = null;
   race.started = false;
+  race.timedOut = false;
   race.position = lv.rivals + 1;
   race.crashed = false;
   race.bestLap = null;
@@ -1058,28 +1166,34 @@ function startLevel(n) {
   race.mode = 'race';
   hud();
   drawMap();
-  showToast('المرحلة ' + lv.n + ' · ' + lv.laps + ' لفة');
+  showToast('المرحلة ' + ar(lv.n) + ' · ' + ar(lv.laps) + ' لفة');
 }
 
 function finishLevel() {
   sfx.engine(false); sfx.scrape(false); sfx.play('win', 0.85);
   race.over = true;
   race.mode = 'result';
-  const won = isWin(level, race.position, race.time);
+  const won = !race.timedOut && isWin(level, race.position, race.time);
   const stars = won ? Math.max(1, scoreRun(level, race.position, race.time, race.crashed)) : 0;
   if (stars > 0) {
     progress.stars[level.n] = Math.max(progress.stars[level.n] || 0, stars);
     progress.unlocked = Math.max(progress.unlocked, Math.min(level.n + 1, levels.length));
     saveProgress(progress);
   }
-  elRTitle.textContent = won ? (level.n === levels.length ? 'أنهيت كل المراحل!' : 'نجحت!') : 'حاول تاني';
+  // "نجحت" only when the run actually earned it: last place on a level whose
+  // target is just to finish still passes the level, but it is not a win.
+  const title = race.timedOut ? 'خلص الوقت'
+    : !won ? 'حاول تاني'
+      : level.n === levels.length ? 'أنهيت كل المراحل!'
+        : (stars >= 2 ? 'خلصت السباق!' : 'خلصت المرحلة');
+  elRTitle.textContent = title;
   elRStars.innerHTML = starsHtml(stars);
-  elRPos.textContent = race.position + '/' + (level.rivals + 1);
-  elRTime.textContent = fmt(race.time);
+  elRPos.textContent = ar(race.position) + '/' + ar(level.rivals + 1);
+  elRTime.innerHTML = scoreClock(race.time);
   // best lap of THIS race, never larger than the total: the old line showed the
   // all-time best from storage, which read as "faster than the whole race"
   const bestOfRace = race.bestLap != null ? Math.min(race.bestLap, race.time) : race.time;
-  elRBest.textContent = fmt(bestOfRace);
+  elRBest.innerHTML = scoreClock(bestOfRace);
   if (btnNext) btnNext.disabled = !won || level.n >= levels.length;
   elResult.classList.add('show');
 }
@@ -1088,6 +1202,24 @@ function pauseRace() {
   if (race.mode !== 'race') return;
   race.mode = 'paused';
   elPause.classList.add('show');
+  const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+  const r = renderer;
+  const perfBox = document.getElementById('perfBox');
+  if (perfBox) perfBox.classList.toggle('on', !!SET.perf);
+  if (SET.perf) {
+    set('perfFps', ar(Math.round(state.fps || 0)));
+    set('perfMs', ar((state.frameMs || 0).toFixed(1)));
+    set('perfQ', ar((state.quality || 1).toFixed(2)));
+  }
+  // Arabic-Indic digits are bidi class AN, so "1000×450" written as one string
+  // comes out visually reversed (450 first) inside an RTL card even with
+  // direction:ltr. Each number gets its own isolated box instead, laid out
+  // left to right, so the readout is always width x height.
+  const resEl = document.getElementById('perfRes');
+  if (resEl) {
+    resEl.innerHTML = '<span>' + ar(r.domElement.width) + '</span>' +
+      '<span class="mul">×</span><span>' + ar(r.domElement.height) + '</span>';
+  }
 }
 
 function resumeRace() {
@@ -1108,6 +1240,41 @@ rim.target.position.set(0, 0, 0);
 scene.add(rim);
 scene.add(rim.target);
 
+// ---------------------------------------------------------------- moods
+// A mood only changes colours, light intensities, fog and bloom. It adds no
+// meshes, so a level's draw calls and triangle count are identical in every mood.
+const mood = { name: 'night', sunOffset: new THREE.Vector3(-60, 105, -130) };
+function applyMood(name) {
+  const m = MOODS[name] || MOODS.night;
+  mood.name = name;
+  renderer.setClearColor(m.clear, 1);
+  renderer.toneMappingExposure = m.exposure;
+  if (scene.fog) { scene.fog.color.setHex(m.fog.color); scene.fog.near = m.fog.near; scene.fog.far = m.fog.far; }
+  if (skyMat.uniforms) {
+    skyMat.uniforms.uTop.value.setHex(m.sky.top);
+    skyMat.uniforms.uMid.value.setHex(m.sky.mid);
+    skyMat.uniforms.uHorizon.value.setHex(m.sky.horizon);
+    if (m.skyWeights) {
+      const w = m.skyWeights;
+      skyMat.uniforms.uGlow.value = w.glow;
+      skyMat.uniforms.uSunGlow.value = w.sunGlow;
+      skyMat.uniforms.uSunDisc.value = w.sunDisc;
+      skyMat.uniforms.uCloud.value = w.cloud;
+      skyMat.uniforms.uStar.value = w.star;
+      skyMat.uniforms.uWarm.value = w.warm;
+    }
+  }
+  const d = new THREE.Vector3(m.sun.dir[0], m.sun.dir[1], m.sun.dir[2]).normalize();
+  mood.sunOffset.copy(d).multiplyScalar(170);
+  if (skyMat.uniforms && skyMat.uniforms.uSun) skyMat.uniforms.uSun.value.copy(d);
+  sun.color.setHex(m.sun.color); sun.intensity = m.sun.intensity;
+  hemi.color.setHex(m.hemi.sky); hemi.groundColor.setHex(m.hemi.ground); hemi.intensity = m.hemi.intensity;
+  fill.color.setHex(m.fill.color); fill.intensity = m.fill.intensity;
+  key.color.setHex(m.key.color); key.intensity = m.key.intensity;
+  rim.color.setHex(m.sun.color); rim.intensity = m.sun.intensity * 0.9;
+  if (bloomPass) { bloomPass.strength = m.bloom.strength; bloomPass.radius = m.bloom.radius; bloomPass.threshold = m.bloom.threshold; }
+}
+
 // subtle bloom on the neon and the lights
 let composer = null;
 let bloomPass = null;
@@ -1127,7 +1294,10 @@ let acc = 0, frames = 0, adaptT = 0;
 // phone and a 60 fps one (variable dt made the car twitchy at low frame rates)
 const PHYS_DT = 1 / 120;
 let physAcc = 0;
-const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+// Phones report 2.5-3x. Capping at 1.25 upscaled the whole game and softened
+// every edge, window and barrier; render at up to 2x and let the frame-time
+// guard below step the resolution back down if the device cannot hold it.
+const dpr = Math.min(window.devicePixelRatio || 1, 2);
 let quality = 1;
 
 function resize() {
@@ -1145,6 +1315,10 @@ addEventListener('resize', resize);
 addEventListener('orientationchange', () => setTimeout(resize, 120));
 
 function loop(now) {
+  // the 2D mode has taken the canvas: two renderers on one page fight over it
+  // and over the HUD, so the 3D loop stops for good instead of drawing to a
+  // canvas that is no longer in the document
+  if (window.__racerStop3D) return;
   const realDt = (now - last) / 1000;
   const dt = Math.min(realDt, 1 / 25);
   last = now;
@@ -1155,7 +1329,7 @@ function loop(now) {
     const n = Math.ceil(race.count);
     if (n !== race.countN && n > 0) {
       race.countN = n;
-      if (elCountTxt) { elCountTxt.textContent = String(n); elCountTxt.classList.remove('go'); }
+      if (elCountTxt) { elCountTxt.textContent = ar(n); elCountTxt.classList.remove('go'); }
       if (elCount) elCount.classList.add('on');
       if (elCountTxt) { elCountTxt.classList.add('pop'); setTimeout(() => elCountTxt && elCountTxt.classList.remove('pop'), 180); }
       sfx.play('beep', 0.55, 1);
@@ -1176,6 +1350,7 @@ function loop(now) {
     if (n === 6) physAcc = 0;
   }
   city.update(dt);
+  followSky();
   // 'mid' quality drops post-processing entirely: the cheapest big win on weak phones
   if (composer && SET.quality !== 'mid') composer.render(); else renderer.render(scene, camera);
   frames++;
@@ -1191,8 +1366,8 @@ function loop(now) {
   }
   if (adaptT > 3 && SET.quality === 'auto') {
     adaptT = 0;
-    if (state.frameMs > 19.5 && quality > 0.6) {
-      quality = Math.max(0.6, quality - 0.15);
+    if (state.frameMs > 19.5 && quality > 0.55) {
+      quality = Math.max(0.55, quality - 0.15);
       resize();
     } else if (state.frameMs < 12.5 && quality < 1) {
       quality = Math.min(1, quality + 0.1);
@@ -1204,9 +1379,31 @@ function loop(now) {
 }
 
 // ---------------------------------------------------------------- boot
+// Renderer choice. The simple (Canvas 2D) renderer is the default until the 3D
+// scene is finished: it is the version the player should see first. The toggle
+// on the level screen switches back to 3D at any time.
+function racerMode() {
+  try { return localStorage.getItem('racer3d.mode') === 'soft' ? 'soft' : '3d'; } catch (e) { return '3d'; }
+}
+function setRacerMode(m) {
+  try { localStorage.setItem('racer3d.mode', m); } catch (e) {}
+}
+function startSoftAt(n) {
+  window.__racerPendingLevel = n;
+  if (window.__soft) { window.__soft.start(n); return; }
+  if (window.__racerSoft) window.__racerSoft();
+}
+function modeLabel() {
+  const b = document.getElementById('btnMode');
+  if (b) b.textContent = racerMode() === 'soft' ? 'الوضع: مبسّط' : 'الوضع: 3D';
+}
+
 function wire(id, fn) {
   const el = document.getElementById(id);
-  if (el) el.addEventListener('pointerdown', (e) => { e.preventDefault(); fn(); });
+  // once the 2D mode owns the page these handlers must go quiet: the buttons are
+  // shared, and a 3D handler firing on top of the 2D one would pause or restart
+  // a game that is no longer running
+  if (el) el.addEventListener('pointerdown', (e) => { e.preventDefault(); if (window.__racerStop3D) return; fn(); });
 }
 wire('btnPause', pauseRace);
 wire('btnSettings', openSettings);
@@ -1218,12 +1415,30 @@ wire('btnMenu', showMenu);
 wire('btnRetry', () => startLevel(level.n));
 wire('btnToMenu', showMenu);
 wire('btnNext', () => startLevel(Math.min(level.n + 1, levels.length)));
+wire('btnMode', () => {
+  const next = racerMode() === 'soft' ? '3d' : 'soft';
+  setRacerMode(next);
+  modeLabel();
+  // Switching mode used to write localStorage and repaint the label, and that
+  // was all: the 3D kept running, so the button looked alive and did nothing
+  // until the next launch. Switch now, and boot the other renderer properly.
+  if (next === 'soft') {
+    if (window.__racerSoft) window.__racerSoft();
+    else location.reload();
+  } else {
+    // a WebGL context that was given up is not coming back: start clean
+    location.reload();
+  }
+});
+modeLabel();
 
 // settings controls
 const setSteerEl = document.getElementById('setSteer');
 if (setSteerEl) {
   setSteerEl.addEventListener('input', () => {
     SET.steer = Number(setSteerEl.value) / 100;
+    const sv = document.getElementById('setSteerVal');
+    if (sv) sv.textContent = ar(Math.round(SET.steer * 100)) + '٪';
   });
   setSteerEl.addEventListener('change', saveSet);
 }
@@ -1232,6 +1447,8 @@ if (setSfxEl) {
   setSfxEl.addEventListener('input', () => {
     SET.sfx = Number(setSfxEl.value) / 100;
     sfx.setVolume(SET.sfx);
+    const v = document.getElementById('setSfxVal');
+    if (v) v.textContent = ar(Math.round(SET.sfx * 100)) + '٪';
   });
   setSfxEl.addEventListener('change', saveSet);
 }
@@ -1245,11 +1462,29 @@ if (setMusicEl) {
     saveSet();
   });
 }
+const setMusicVolEl = document.getElementById('setMusicVol');
+if (setMusicVolEl) {
+  setMusicVolEl.addEventListener('input', () => {
+    SET.musicVol = Number(setMusicVolEl.value) / 100;
+    sfx.setMusicVolume(SET.musicVol);
+    const v = document.getElementById('setMusicVolVal');
+    if (v) v.textContent = ar(Math.round(SET.musicVol * 100)) + '٪';
+  });
+  setMusicVolEl.addEventListener('change', saveSet);
+}
 const setVibEl = document.getElementById('setVib');
 if (setVibEl) {
   setVibEl.addEventListener('click', () => {
     SET.vib = !SET.vib;
     buzz(20);
+    applySet();
+    saveSet();
+  });
+}
+const setPerfEl = document.getElementById('setPerf');
+if (setPerfEl) {
+  setPerfEl.addEventListener('click', () => {
+    SET.perf = !SET.perf;
     applySet();
     saveSet();
   });
@@ -1270,9 +1505,32 @@ resetRivals(rivals, S, N, 0);
 for (const r of rivals) if (!r.active) r.mesh.visible = false;
 resize();
 applySet();
-showMenu();
-camPos.copy(state.pos).addScaledVector(fwd.set(Math.sin(state.heading), 0, Math.cos(state.heading)), -6.4);
-camPos.y = state.pos.y + 2.45;
+// resume the stage the player was on if the page was reloaded a moment ago
+// (a rotation that recreates the WebView, or the process being killed)
+(function resumeOrMenu() {
+  let n = 0;
+  try {
+    const raw = sessionStorage.getItem('racer3d_lastLevel');
+    if (raw) {
+      const snap = JSON.parse(raw);
+      if (snap && snap.n && Date.now() - snap.ts < 180000) n = snap.n;
+    }
+  } catch (e) {}
+  if (n && racerMode() !== 'soft') startLevel(n); else showMenu();
+  // the saved choice is the simplified mode: do not boot the 3D first and leave
+  // the player looking at it while the label says otherwise
+  if (racerMode() === 'soft' && window.__racerSoft) window.__racerSoft();
+})();
+// portrait phones see a narrower horizontal field, so the chase camera sits
+// further back and a little higher there: the car keeps the bottom of the frame
+// and the track ahead stays visible instead of being cropped by the bonnet.
+const portrait = window.innerHeight > window.innerWidth;
+// closer and lower: the car should sit in the bottom quarter of the frame with
+// the road filling the rest, not float in the middle of a wide empty runway
+const camBack = portrait ? 6.4 : 5.6;
+const camUp = portrait ? 2.35 : 2.05;
+camPos.copy(state.pos).addScaledVector(fwd.set(Math.sin(state.heading), 0, Math.cos(state.heading)), -camBack);
+camPos.y = state.pos.y + camUp;
 camLook.copy(state.pos);
 car.group.position.copy(state.pos);
 hud();
@@ -1306,6 +1564,7 @@ window.__game = {
   tick: (dt, n) => { for (let i = 0; i < n; i++) step(dt, dt); },
   freeCam: (on) => { state.freeCam = !!on; },
   freeze: (on) => { state.freeze = !!on; },
+  setMood: (name) => applyMood(name),
   autopilot: (on) => { state.autopilot = !!on; },
   teleport: (i) => {
     const s = S[i % N];
@@ -1345,3 +1604,6 @@ window.__game = {
     tilt: { enabled: tilt.enabled, available: tilt.available, raw: +tilt.raw.toFixed(2) },
   }),
 };
+
+// the boot watchdog in index.html waits for this before it gives up
+window.__racer3dOK = true;

@@ -166,8 +166,12 @@ export function buildCity(scene, S, N, HW) {
   deckLights.instanceMatrix.needsUpdate = true;
   bridge.add(deckLights);
   const towerMat = new THREE.MeshStandardMaterial({ color: 0x161a28, roughness: 0.75, metalness: 0.3 });
+  // The cables used to glow cyan at 0.55. At 620 m a 0.7 m cable is half a pixel
+  // wide, so the emissive turned the whole span into a pale scratch drawn across
+  // the city. A real suspension bridge that far away is a dark silhouette with lit
+  // deck; the cables now read that way and the deck lights describe the structure.
   const cableMat = new THREE.MeshStandardMaterial({
-    color: 0x0e1120, emissive: 0x59d8ff, emissiveIntensity: 0.55, roughness: 0.6,
+    color: 0x0e1120, emissive: 0x2b6f85, emissiveIntensity: 0.10, roughness: 0.6,
   });
   // The towers and the 96 catenary segments are static, so they are baked into
   // one geometry per material instead of ~100 separate draw calls.
@@ -197,8 +201,8 @@ export function buildCity(scene, S, N, HW) {
         const y1 = 26 + 78 - Math.pow((i + 1) / segs, 1.7) * 74;
         const len = Math.hypot(x1 - x0, y1 - y0);
         const ang = Math.atan2(y1 - y0, x1 - x0);
-        cableParts.push(bake(new THREE.BoxGeometry(len, 0.7, 0.7), tx + (x0 + x1) / 2, (y0 + y1) / 2, tz, ang));
-        cableParts.push(bake(new THREE.BoxGeometry(len, 0.7, 0.7), tx - (x0 + x1) / 2, (y0 + y1) / 2, tz, -ang));
+        cableParts.push(bake(new THREE.BoxGeometry(len, 1.1, 1.1), tx + (x0 + x1) / 2, (y0 + y1) / 2, tz, ang));
+        cableParts.push(bake(new THREE.BoxGeometry(len, 1.1, 1.1), tx - (x0 + x1) / 2, (y0 + y1) / 2, tz, -ang));
       }
     }
   }

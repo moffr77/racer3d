@@ -10,13 +10,29 @@ export function makeLevels() {
     const tier = i <= 10 ? 1 : i <= 25 ? 2 : i <= 40 ? 3 : 4;
     const laps = i <= 5 ? 1 : i <= 20 ? 2 : i <= 40 ? 3 : 4;
     const rivals = Math.min(2 + Math.floor((i - 1) / 6), 5);
-    // target time per lap gets tighter as levels go up
-    const lapTarget = 62 - tier * 3.4 - (i % 5) * 0.6;
-    const timeLimit = Math.round((lapTarget + 6) * laps);
+    // Time limit is tied to how fast the rivals actually drive, not to a fixed
+    // number: the old 62 - tier*3.4 - (i%5)*0.6 formula fell below the AI's own
+    // pace by level 14, which made seven levels unwinnable.
+    // RIVAL_SLOW_LAP / RIVAL_FAST_LAP are measured in game (level 50, 60 s of
+    // driving): slowest rival 63.1 s/lap, fastest 59.3 s/lap.
+    const RIVAL_SLOW_LAP = 63.1;
+    const RIVAL_FAST_LAP = 59.3;
+    const tierFactor = [1.15, 1.12, 1.08, 1.05][tier - 1];
+    const byPace = laps * RIVAL_SLOW_LAP * tierFactor;
+    // safety net: a level must always allow at least 5% more time than the
+    // fastest rival's own lap pace, so no future tuning can make it impossible
+    const floor = laps * RIVAL_FAST_LAP * 1.05;
     const place = tier === 1 ? Math.min(rivals + 1, i <= 3 ? rivals + 1 : 3) : tier === 2 ? 2 : 1;
     let kind = 'place';
     if (i % 7 === 0) kind = 'time';
     if (i % 11 === 0) kind = 'clean';
+    // The clock stops the race on every level now, so a place level's limit has
+    // to be generous: its goal is position, and the limit only has to catch a
+    // player who parks or gets lost. Twice the slowest rival's lap leaves room
+    // for a deliberately slow lap; time and clean levels keep their own target.
+    const timeLimit = kind === 'place'
+      ? Math.round(laps * RIVAL_SLOW_LAP * 3)
+      : Math.round(Math.max(byPace, floor));
     out.push({
       n: i,
       tier,
@@ -55,7 +71,9 @@ export function saveProgress(p) {
 // 1..3 stars from finishing place, time and cleanliness
 export function scoreRun(level, place, totalTime, crashed) {
   if (level.kind === 'time') {
-    if (totalTime <= level.timeLimit) return place === 1 ? 3 : 2;
+    // inside the limit = 3, within 6% = 2, within 12% = 1
+    if (totalTime <= level.timeLimit) return 3;
+    if (totalTime <= level.timeLimit * 1.06) return 2;
     return totalTime <= level.timeLimit * 1.12 ? 1 : 0;
   }
   if (place === 1) return crashed ? 2 : 3;
@@ -65,7 +83,9 @@ export function scoreRun(level, place, totalTime, crashed) {
 }
 
 export function isWin(level, place, totalTime) {
-  if (level.kind === 'time') return totalTime <= level.timeLimit;
-  if (level.kind === 'clean') return place <= level.place && totalTime <= level.timeLimit;
+  // a timed run still passes up to 12% over the limit, with fewer stars: the
+  // star bands (3 / 6% / 12%) are what separates a clean run from a scraped one
+  if (level.kind === 'time') return totalTime <= level.timeLimit * 1.12;
+  if (level.kind === 'clean') return place <= level.place && totalTime <= level.timeLimit * 1.12;
   return place <= level.place;
 }

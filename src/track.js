@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ASSETS } from './assets.js';
+import { CONTROL, HALF_WIDTH } from './trackdata.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // ---------- helpers ----------
@@ -33,7 +34,9 @@ function roadTexture() {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = THREE.RepeatWrapping;
   t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
+  // grazing angles on a 6 km ground plane smear into long streaks at 4x; take
+  // whatever the GPU allows instead
+  t.anisotropy = 16;
   return t;
 }
 
@@ -78,24 +81,6 @@ export function envTexture() {
 }
 
 // ---------- the circuit ----------
-const CONTROL = [
-  [0, 0, 0],
-  [130, 0.5, -26],
-  [232, 5, -96],
-  [262, 11, -196],
-  [214, 15, -292],
-  [120, 13, -336],
-  [18, 8, -300],
-  [-44, 4, -214],
-  [-128, 2, -246],
-  [-232, 1, -318],
-  [-322, 3, -256],
-  [-352, 8, -146],
-  [-322, 13, -40],
-  [-236, 10, 44],
-  [-136, 4, 62],
-  [-52, 1, 40],
-];
 
 export function buildTrack(scene) {
   const pts = CONTROL.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
@@ -149,7 +134,7 @@ export function buildTrack(scene) {
   const totalLength = dist;
 
   // ---------- road ribbon ----------
-  const HW = 5.3; // half width
+  const HW = HALF_WIDTH; // half width
   const roadPos = [];
   const roadUv = [];
   const roadNrm = [];
@@ -206,6 +191,39 @@ export function buildTrack(scene) {
   road.name = 'road';
   scene.add(road);
 
+  // ---------- kerb and shoulder ----------
+  // The barriers stood straight on the grass with no transition, so the road read
+  // as a ribbon laid on a field. A dark kerb strip and a packed-dirt shoulder give
+  // it an edge the eye can follow.
+  {
+    const kerbMat = new THREE.MeshStandardMaterial({ color: 0x3d3d33, roughness: 0.95, metalness: 0.02, side: THREE.DoubleSide });
+    const shoulderMat = new THREE.MeshStandardMaterial({ color: 0x4f4a39, roughness: 1, metalness: 0, side: THREE.DoubleSide });
+    const band = (a0, a1, lift) => {
+      const pos = [], id2 = [];
+      const rv = new THREE.Vector3();
+      for (let i = 0; i <= N; i++) {
+        const s = S[i];
+        rv.copy(s.r).applyAxisAngle(s.t, s.bank);
+        const p0 = new THREE.Vector3().copy(s.p).addScaledVector(rv, a0);
+        const p1 = new THREE.Vector3().copy(s.p).addScaledVector(rv, a1);
+        pos.push(p0.x, p0.y + lift, p0.z, p1.x, p1.y + lift, p1.z);
+        if (i < N) { const a = i * 2; id2.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(id2);
+      g.computeVertexNormals();
+      return g;
+    };
+    const pieces = [
+      new THREE.Mesh(band(-(HW + 0.6), -HW, 0.014), kerbMat),
+      new THREE.Mesh(band(HW, HW + 0.6, 0.014), kerbMat),
+      new THREE.Mesh(band(-(HW + 1.62), -(HW + 0.58), 0.006), shoulderMat),
+      new THREE.Mesh(band(HW + 0.58, HW + 1.62, 0.006), shoulderMat),
+    ];
+    for (const m of pieces) { m.receiveShadow = true; scene.add(m); }
+  }
+
   // ---------- terrain apron that follows the road ----------
   // NOTE: the apron used to start exactly at the road edge and only sample every
   // 3rd ring, so on curves its chords cut across the tarmac and swallowed the road
@@ -221,8 +239,10 @@ export function buildTrack(scene) {
   const tUv = [];
   const tIdx = [];
   const rows = Math.floor(N / STRIDE);
-  const dark = new THREE.Color(0x171a26);
-  const warm = new THREE.Color(0x242a3c);
+  // the apron multiplies these by the ground texture, so they carry the tone:
+  // both were dark enough that the product came out near black
+  const dark = new THREE.Color(0x5a5744);
+  const warm = new THREE.Color(0x6f6849);
   let row = 0;
   for (let i = 0; i <= rows; i++) {
     const s = S[(i * STRIDE) % N];
@@ -233,11 +253,16 @@ export function buildTrack(scene) {
         const p = new THREE.Vector3().copy(s.p).addScaledVector(rv, sign * OFF[j]);
         p.y += DROP[j];
         tPos.push(p.x, p.y, p.z);
-        tUv.push(sign * OFF[j] / 14, s.dist / 14);
+        // 5 m per tile, not 14: at 14 m one tile covered most of the lower screen
+        // and the ground read as a flat void either side of the road
+        tUv.push(sign * OFF[j] / 5, s.dist / 5);
         const mix = j / (OFF.length - 1);
         const dune = 0.5 + 0.5 * Math.sin(s.dist * 0.035 + j * 1.7) * Math.cos(s.dist * 0.017);
         const c = dark.clone().lerp(warm, clamp(mix * 0.5 + dune * 0.45 + Math.random() * 0.10, 0, 1));
-        c.multiplyScalar(0.86 + Math.random() * 0.28);
+        // patches of lighter and darker ground at a ~110 m / 40 m scale, so the
+        // surface is not one flat tone all the way to the horizon
+        const patch = 0.5 + 0.5 * Math.sin(s.dist * 0.055 + OFF[j] * 0.16 + side * 1.3);
+        c.multiplyScalar((0.80 + patch * 0.42) * (0.94 + Math.random() * 0.12));
         tCol.push(c.r, c.g, c.b);
       }
     }
@@ -263,23 +288,33 @@ export function buildTrack(scene) {
   terrGeo.setIndex(tIdx);
   terrGeo.computeVertexNormals();
   const groundTex = (() => {
-    const S2 = 128;
+    const S2 = 256;
     const c = document.createElement('canvas');
     c.width = S2; c.height = S2;
     const g = c.getContext('2d');
-    g.fillStyle = '#ffffff';
+    // ground, not paper: dark base, clumps of dry grass and dirt, small stones.
+    // The apron multiplies this by its vertex colours, so the pattern carries the
+    // visible structure and the vertex colour only shifts the tone.
+    // the apron multiplies this texture by its vertex colours, and both were dark,
+    // so the product came out near black and the ground read as a void. Keep the
+    // texture mid-toned and let the vertex colours do the shading.
+    g.fillStyle = '#77775f';
     g.fillRect(0, 0, S2, S2);
-    for (let i = 0; i < 2600; i++) {
-      const v = 120 + Math.random() * 110;
-      g.fillStyle = `rgba(${v},${v * 0.92},${v * 0.76},${0.30 + Math.random() * 0.55})`;
-      const r = 1 + Math.random() * 3.4;
-      g.beginPath();
-      g.arc(Math.random() * S2, Math.random() * S2, r, 0, 6.283);
-      g.fill();
+    for (let i = 0; i < 900; i++) {
+      const x = Math.random() * S2, y = Math.random() * S2, r = 6 + Math.random() * 26;
+      const t = Math.random();
+      g.fillStyle = t < 0.4 ? 'rgba(58,68,44,0.55)' : t < 0.72 ? 'rgba(104,92,60,0.5)' : 'rgba(132,126,96,0.4)';
+      g.beginPath(); g.ellipse(x, y, r, r * (0.5 + Math.random() * 0.7), Math.random() * 3.14, 0, 6.283); g.fill();
+    }
+    for (let i = 0; i < 2400; i++) {
+      const v = 90 + Math.random() * 120;
+      g.fillStyle = `rgba(${v},${v * 0.95},${v * 0.8},${0.22 + Math.random() * 0.5})`;
+      const r = 0.7 + Math.random() * 2.2;
+      g.beginPath(); g.arc(Math.random() * S2, Math.random() * S2, r, 0, 6.283); g.fill();
     }
     const t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = 4;
+    t.anisotropy = 16;
     return t;
   })();
   const terr = new THREE.Mesh(
@@ -303,17 +338,23 @@ export function buildTrack(scene) {
   // reads as more ground instead of a flat black seam
   const plateTex = groundTex.clone();
   plateTex.wrapS = plateTex.wrapT = THREE.RepeatWrapping;
-  plateTex.repeat.set(1200, 1200);   // ~5 m per tile, so the ground reads as ground
+  plateTex.repeat.set(800, 800);   // ~5 m per tile, so the ground reads as ground
   plateTex.needsUpdate = true;
   const plate = new THREE.Mesh(
     new THREE.PlaneGeometry(6000, 6000, 1, 1),
-    new THREE.MeshStandardMaterial({ color: 0x49536f, map: plateTex, roughness: 1, metalness: 0 })
+    new THREE.MeshStandardMaterial({ color: 0x3d3c2c, map: plateTex, roughness: 1, metalness: 0 })
   );
   // the far plate must not receive shadows: outside the 92 m shadow camera the
   // depth compare produced long black acne streaks across the ground
   plate.receiveShadow = false;
   plate.rotation.x = -Math.PI / 2;
-  plate.position.set(0, -3.2, -140);   // level with the apron edge: no cliff, no void
+  // the plate must sit below the LOWEST point of the circuit: pinned at a fixed
+  // -3.2 it swallowed the view wherever the track dipped under it (the camera
+  // ended up underneath the plate, which read as a giant slab across the screen)
+  let lowY = Infinity;
+  for (const sm of S) if (sm.p.y < lowY) lowY = sm.p.y;
+  plate.position.set(0, lowY - 6, -140);
+  const PLATE_Y = lowY - 6;
   scene.add(plate);
 
   // ---------- start / finish line ----------
@@ -442,6 +483,24 @@ export function buildTrack(scene) {
   }
   rocks.instanceMatrix.needsUpdate = true;
   scene.add(rocks);
+  // a flat dark disc under every boulder: without it they float on the dirt
+  {
+    const shGeo = new THREE.CircleGeometry(1, 12);
+    const shMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false });
+    const rockSh = new THREE.InstancedMesh(shGeo, shMat, rockCount);
+    const flatQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    const rm = new THREE.Matrix4();
+    for (let i = 0; i < rockCount; i++) {
+      rocks.getMatrixAt(i, rm);
+      const rp = new THREE.Vector3().setFromMatrixPosition(rm);
+      const rs = new THREE.Vector3().setFromMatrixScale(rm);
+      rp.y -= rs.y * 0.34;
+      m4.compose(rp, flatQ, new THREE.Vector3(rs.x * 1.15, rs.z * 1.15, 1));
+      rockSh.setMatrixAt(i, m4);
+    }
+    rockSh.instanceMatrix.needsUpdate = true;
+    scene.add(rockSh);
+  }
 
   // a second, wider scatter out on the plain: without it the ground around the
   // circuit reads as an empty flat plane
@@ -460,6 +519,36 @@ export function buildTrack(scene) {
   }
   farRocks.instanceMatrix.needsUpdate = true;
   scene.add(farRocks);
+
+  // ---------- ground detail: dry tufts and stones along the apron ----------
+  // Flat ground either side of the road read as an unfinished void; a few hundred
+  // instanced tufts give the eye something to land on near the car.
+  {
+    const tuftGeo = new THREE.ConeGeometry(0.15, 0.42, 4);
+    tuftGeo.translate(0, 0.21, 0);
+    const tuftMat = new THREE.MeshStandardMaterial({ color: 0x4e5238, roughness: 1, metalness: 0 });
+    const tuftCount = 2600;
+    const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
+    const rt = mulberry(3311);
+    const tq = new THREE.Quaternion();
+    const tCol2 = new THREE.Color();
+    for (let i = 0; i < tuftCount; i++) {
+      const s = S[Math.floor(rt() * N)];
+      const side = rt() > 0.5 ? 1 : -1;
+      const off = HW + 2.5 + rt() * 88;
+      const p = new THREE.Vector3().copy(s.p).addScaledVector(s.r, side * off);
+      p.y -= clamp((off - HW) / 60, 0, 1) * 2.9;
+      const sc = 0.5 + rt() * 1.1;
+      tCol2.setHSL(0.18 + rt() * 0.08, 0.22 + rt() * 0.18, 0.20 + rt() * 0.14);
+      tq.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rt() * Math.PI * 2);
+      m4.compose(p, tq, new THREE.Vector3(sc, sc * (0.7 + rt() * 0.9), sc));
+      tufts.setMatrixAt(i, m4);
+      tufts.setColorAt(i, tCol2);
+    }
+    tufts.instanceMatrix.needsUpdate = true;
+    if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
+    scene.add(tufts);
+  }
 
   // ---------- palm trees (instanced, merged trunk + fronds) ----------
   const palmGeo = (() => {
@@ -597,8 +686,10 @@ export function buildTrack(scene) {
 
   // ---------- street light poles ----------
   const poleParts = [];
-  const pole = new THREE.CylinderGeometry(0.12, 0.16, 8.5, 6, 1);
-  pole.translate(0, 4.25, 0);
+  // the pole runs 2 m below the road surface: beside the track the apron drops
+  // away, so a pole that started at road level hung in the air
+  const pole = new THREE.CylinderGeometry(0.12, 0.16, 10.6, 6, 1);
+  pole.translate(0, 3.2, 0);
   poleParts.push(pole);
   const arm = new THREE.BoxGeometry(1.9, 0.14, 0.14);
   arm.translate(0.95, 8.4, 0);
@@ -634,50 +725,84 @@ export function buildTrack(scene) {
   // ---------- city blocks: lit towers near and far ----------
   const bGeo = new THREE.BoxGeometry(1, 1, 1);
   bGeo.translate(0, 0.5, 0);
-  const windowTex = (() => {
+  const NEAR = 70;
+  const FAR = 120;
+  const bCount = NEAR + FAR;
+  // One facade for every tower made the district read as the same box repeated:
+  // identical cell size, spacing, lit probability and temperature. Six variants,
+  // distributed across the buildings, break that up for six draw calls.
+  const FACADE_VARIANTS = 6;
+  const facadeTexture = (v) => {
+    const rv = mulberry(900 + v * 137);
     const W2 = 128, H2 = 256;
     const c = document.createElement('canvas');
     c.width = W2; c.height = H2;
     const g = c.getContext('2d');
-    // facade: warm, sparse, big windows
-    g.fillStyle = '#1a2133';
+    g.fillStyle = ['#151b29', '#1a2133', '#171d2c', '#1b2231', '#161c2a', '#191f2e'][v];
     g.fillRect(0, 0, W2, H2);
-    const cols = 6, rows = 15;
+    const cols = [4, 6, 5, 8, 7, 9][v];
+    const rows = [9, 14, 11, 18, 16, 20][v];
+    const litP = [0.20, 0.62, 0.38, 0.14, 0.48, 0.70][v];
+    const warmBias = [0.92, 0.30, 0.66, 0.80, 0.42, 0.55][v];
     const cw = W2 / cols, ch = H2 / rows;
     for (let y = 0; y < rows; y++) {
-      const floorLit = Math.random() > 0.28;
-      if (!floorLit) continue;
+      if (rv() > litP + 0.35) continue;            // a whole dark floor
       for (let x = 0; x < cols; x++) {
-        if (Math.random() > 0.62) continue;
-        const t2 = Math.random();
-        g.fillStyle = t2 < 0.62 ? '#ffd9a0' : t2 < 0.86 ? '#ffe9c8' : '#bfe0ff';
-        g.fillRect(x * cw + cw * 0.16, y * ch + ch * 0.22, cw * 0.68, ch * 0.46);
+        if (rv() > litP + 0.25) continue;          // a dark room
+        const warm = rv() < warmBias;
+        const t2 = rv();
+        g.fillStyle = warm
+          ? (t2 < 0.6 ? '#ffd9a0' : t2 < 0.9 ? '#ffe3b0' : '#ffc07a')
+          : (t2 < 0.6 ? '#cfe4ff' : t2 < 0.9 ? '#e8f2ff' : '#a9c8ec');
+        g.fillRect(x * cw + cw * 0.14, y * ch + ch * 0.24, cw * 0.72, ch * 0.44);
       }
     }
-    // floor slabs
-    g.fillStyle = 'rgba(10,14,24,0.75)';
-    for (let y = 0; y < rows; y++) g.fillRect(0, y * ch, W2, 1.6);
+    // a darker ledge every few floors: what stops a facade reading as graph paper
+    g.fillStyle = 'rgba(9,12,20,0.85)';
+    const band = v % 2 === 0 ? 5 : 4;
+    for (let y = 0; y < rows; y += band) g.fillRect(0, y * ch, W2, Math.max(2, ch * 0.14));
+    // plant every tower on the street instead of leaving it sitting on it
+    const grad = g.createLinearGradient(0, H2, 0, H2 * 0.72);
+    grad.addColorStop(0, 'rgba(4,6,12,0.92)');
+    grad.addColorStop(1, 'rgba(4,6,12,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, H2 * 0.72, W2, H2 * 0.28);
     const t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = THREE.SRGBColorSpace;
     return t;
-  })();
-  const bMat = new THREE.MeshStandardMaterial({
-    color: 0x2a3348,
-    map: windowTex,
-    emissive: 0xffffff,
-    emissiveMap: windowTex,
-    emissiveIntensity: 1.45,
-    roughness: 0.7,
-    metalness: 0.3,
-  });
-  const NEAR = 70;
-  const FAR = 120;
-  const bCount = NEAR + FAR;
-  const builds = new THREE.InstancedMesh(bGeo, bMat, bCount);
+  };
+  const bMeshes = [];
+  const bUsed = [];
+  for (let v = 0; v < FACADE_VARIANTS; v++) {
+    const tex = facadeTexture(v);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x2a3348,
+      map: tex,
+      emissive: 0xffffff,
+      emissiveMap: tex,
+      emissiveIntensity: 1.45,
+      roughness: 0.7,
+      metalness: 0.3,
+    });
+    const mesh = new THREE.InstancedMesh(bGeo, mat, bCount);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    bMeshes.push(mesh);
+    bUsed.push(0);
+    scene.add(mesh);
+  }
+  const bInfo = new Array(bCount);
   const beacons = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
     new THREE.MeshStandardMaterial({ color: 0xff3355, emissive: 0xff2244, emissiveIntensity: 2.6, roughness: 0.5 }),
+    bCount
+  );
+  // every tower stands on a slightly wider concrete plinth: without a base the
+  // dark facades read as boxes floating over the plain
+  const plinths = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
+    new THREE.MeshStandardMaterial({ color: 0x161a22, roughness: 0.95, metalness: 0.05 }),
     bCount
   );
   const rb = mulberry(5150);
@@ -704,45 +829,131 @@ export function buildTrack(scene) {
       pz = -140 + Math.sin(a) * rad;
       guard++;
     } while (distToTrack(px, pz) < (near ? 105 : 95) && guard < 40);
-    const p = new THREE.Vector3(px, -3.2, pz);
-    const far = distToTrack(px, pz);
+    const p = new THREE.Vector3(px, PLATE_Y, pz);
     const h = near ? 30 + rb() * 70 : 26 + rb() * 130;
     const w = near ? 16 + rb() * 22 : 12 + rb() * 26;
     const d = w * (0.55 + rb() * 0.9);
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rb() * Math.PI);
     m4.compose(p, q, new THREE.Vector3(w, h, d));
-    builds.setMatrixAt(i, m4);
+    const v = i % FACADE_VARIANTS;
+    const mesh = bMeshes[v];
+    const k = bUsed[v]++;
+    mesh.setMatrixAt(k, m4);
+    bInfo[i] = { p: p.clone(), h, w, d };
+    m4.compose(p, q, new THREE.Vector3(w * 1.14, 5.2, d * 1.14));
+    plinths.setMatrixAt(i, m4);
     bTint.setHSL(0.55 + rb() * 0.18, 0.25 + rb() * 0.3, 0.5 + rb() * 0.22);
-    builds.setColorAt(i, bTint);
+    mesh.setColorAt(k, bTint);
     // rooftop beacon
     const bp = new THREE.Vector3(p.x, p.y + h + 0.6, p.z);
     m4.compose(bp, q, new THREE.Vector3(1.8, 1.8, 1.8));
     beacons.setMatrixAt(i, m4);
   }
-  builds.instanceMatrix.needsUpdate = true;
-  if (builds.instanceColor) builds.instanceColor.needsUpdate = true;
+  for (let v = 0; v < FACADE_VARIANTS; v++) {
+    const mesh = bMeshes[v];
+    mesh.count = bUsed[v];
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
   beacons.instanceMatrix.needsUpdate = true;
-  scene.add(builds);
+  plinths.instanceMatrix.needsUpdate = true;
+  scene.add(plinths);
+
+  // Contact shadows under the towers. The sun's shadow map only covers 92 m
+  // around the car, so nothing out here ever receives a real shadow and every
+  // tower read as pasted onto the ground. A soft dark disc plus a wider
+  // pavement ring gives each one a base the eye can attach to.
+  {
+    const sc2 = document.createElement('canvas');
+    sc2.width = sc2.height = 128;
+    const g2 = sc2.getContext('2d');
+    const grd = g2.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grd.addColorStop(0, 'rgba(0,0,0,0.72)');
+    grd.addColorStop(0.55, 'rgba(0,0,0,0.34)');
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g2.fillStyle = grd;
+    g2.fillRect(0, 0, 128, 128);
+    const shTex = new THREE.CanvasTexture(sc2);
+    const discGeo = new THREE.PlaneGeometry(1, 1);
+    const shadows = new THREE.InstancedMesh(
+      discGeo,
+      new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false, opacity: 0.85 }),
+      bCount
+    );
+    const pads = new THREE.InstancedMesh(
+      discGeo,
+      new THREE.MeshStandardMaterial({ color: 0x2b2b22, roughness: 1, metalness: 0 }),
+      bCount
+    );
+    const flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    for (let i = 0; i < bCount; i++) {
+      const b = bInfo[i];
+      const pos = b.p.clone();
+      const sca = { x: b.w, z: b.d };
+      pos.y = PLATE_Y + 0.05;
+      m4.compose(pos, flat, new THREE.Vector3(sca.x * 2.1, sca.z * 2.1, 1));
+      shadows.setMatrixAt(i, m4);
+      pos.y = PLATE_Y + 0.02;
+      m4.compose(pos, flat, new THREE.Vector3(sca.x * 1.45, sca.z * 1.45, 1));
+      pads.setMatrixAt(i, m4);
+    }
+    shadows.instanceMatrix.needsUpdate = true;
+    pads.instanceMatrix.needsUpdate = true;
+    scene.add(pads);
+    scene.add(shadows);
+  }
   scene.add(beacons);
 
   // ---------- distant mountain ridge (instanced) ----------
   const ridgeGeo = new THREE.ConeGeometry(1, 1, 5);
   ridgeGeo.translate(0, 0.5, 0);
-  const ridgeMat = new THREE.MeshStandardMaterial({ color: 0x2a2440, roughness: 1, metalness: 0, flatShading: true });
+  // vertical gradient: the foot of each ridge takes the fog/haze tone so it melts
+  // into the horizon, the peak stays dark. A flat silhouette read as a paper cut-out.
+  {
+    const pos = ridgeGeo.attributes.position;
+    const cols = [];
+    const foot = new THREE.Color(0x4a4534);
+    const peak = new THREE.Color(0x1d1a24);
+    const tmpC = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const t = clamp(pos.getY(i), 0, 1);
+      tmpC.copy(foot).lerp(peak, Math.pow(t, 0.75));
+      cols.push(tmpC.r, tmpC.g, tmpC.b);
+    }
+    ridgeGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  }
+  const ridgeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
   const ridgeCount = 64;
   const ridge = new THREE.InstancedMesh(ridgeGeo, ridgeMat, ridgeCount);
   const r2 = mulberry(77);
+  // The ridge ring used to sit at a fixed 820 m from the world origin, but the
+  // circuit is far wider than that, so single cones landed right beside the road
+  // and read as a purple wall across the view. Anchor the ring to the track's own
+  // extent and keep every cone's near edge well outside it.
+  let trackReach = 0;
+  for (const sm of S) {
+    const d = Math.hypot(sm.p.x, sm.p.z + 140);
+    if (d > trackReach) trackReach = d;
+  }
+  const ridgeTint = new THREE.Color();
   for (let i = 0; i < ridgeCount; i++) {
-    const a = (i / ridgeCount) * Math.PI * 2 + r2() * 0.06;
-    const rad = 820 + r2() * 900;
-    const p = new THREE.Vector3(Math.cos(a) * rad, -34, -140 + Math.sin(a) * rad);
-    const h = 70 + r2() * 150;
-    const w = 320 + r2() * 620;
+    // three staggered rings: nearer ridges taller and warmer, far ones lower and
+    // hazier, so the skyline has depth instead of one cut-out edge
+    const band = i % 3;
+    const a = (i / ridgeCount) * Math.PI * 2 + r2() * 0.12;
+    const h = (band === 0 ? 110 : band === 1 ? 85 : 60) + r2() * 90;
+    const w = (band === 0 ? 380 : band === 1 ? 300 : 240) + r2() * 420;
+    const rad = trackReach + w * 0.9 + 260 + band * 380 + r2() * 320;
+    const p = new THREE.Vector3(Math.cos(a) * rad, -34 - band * 6, -140 + Math.sin(a) * rad);
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r2() * Math.PI);
     m4.compose(p, q, new THREE.Vector3(w, h, w));
     ridge.setMatrixAt(i, m4);
+    const v = 0.72 + r2() * 0.5 - band * 0.08;
+    ridgeTint.setRGB(v, v * 0.96, v * 1.02);
+    ridge.setColorAt(i, ridgeTint);
   }
   ridge.instanceMatrix.needsUpdate = true;
+  if (ridge.instanceColor) ridge.instanceColor.needsUpdate = true;
   scene.add(ridge);
 
   // ---------- START / FINISH banner over the line ----------

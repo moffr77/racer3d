@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.moffr77.racer3d"
-    android:versionCode="16"
-    android:versionName="1.1.1">
+    android:versionCode="52"
+    android:versionName="2.3.6">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <application

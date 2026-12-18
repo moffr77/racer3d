@@ -22,6 +22,7 @@ RACER 3D is a prototype. All third-party assets used to build it are listed here
 | --- | --- | --- |
 | `kloofendal_48d_partly_cloudy` HDRI (downscaled to 1024x512, embedded as a data URI) | https://polyhaven.com/a/kloofendal_48d_partly_cloudy | CC0 1.0 (Poly Haven) |
 | Asphalt diffuse / normal / roughness maps (downscaled to 512, embedded as data URIs) | https://polyhaven.com/a/asphalt_02 | CC0 1.0 (Poly Haven) |
+| Cairo typeface (arabic + latin subsets, embedded as base64 woff2 in `src/index.html`) | https://fonts.google.com/specimen/Cairo | SIL Open Font License 1.1 |
 
 ## Sound
 

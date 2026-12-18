@@ -16,13 +16,25 @@ APK من صفحة الإصدارات: https://github.com/moffr77/racer3d/release
 
 ## البناء
 ```bash
-npm install                      # three@0.169.0 + esbuild
-./node_modules/.bin/esbuild src/main.js --bundle --minify --format=iife --target=es2019 --outfile=dist/bundle.js
-cp src/index.html dist/
-./build.sh                       # يبني APK موقّع في racer3d.apk
+npm install                      # three@0.169.0 + esbuild + puppeteer-core (للاختبار)
+npm run build                    # dist/bundle.js + dist/fallback.js + dist/index.html
+bash build.sh                    # يبني APK موقّع في racer3d.apk
+npm run test:digits              # يفتح كل شاشة ويتأكد إن مفيش أرقام هندية
 ```
 `build.sh` بيحتاج `JAVA_HOME` لـJDK 17 و`ANDROID_HOME` فيه build-tools 34 وplatform 34،
 و`RACER_KEYSTORE` + `RACER_KS_PASS` للتوقيع (المفتاح **مش** مرفوع على الريبو).
+
+**رقم الإصدار مصدره واحد:** `android/AndroidManifest.xml` (`versionName` / `versionCode`).
+`build.sh` بيقراه ويكتبه جوّه `assets/index.html` وقت البناء (`meta[name=app-version]` وشاشة
+الإعدادات)، فمستحيل شاشة تقول إصدار غير اللي الـAPK متسطّب بيه. وبيحسب كمان توكن من هاش
+`bundle.js` + `fallback.js` (`meta[name=cache-token]`) وبيضيفه على روابط السكربتات وقت التحميل
+عبر http(s)، عشان نسخة قديمة متخزّنة في الكاش متتشغّلش مكان الجديدة. على `file://` داخل الـAPK
+الروابط من غير التوكن عن قصد: استعلام على مسار file في WebView مش مضمون، وشاشة بيضاء على تليفون
+أسوأ من كاش بيتحدّث في التشغيل اللي بعده.
+
+## الوضع المبسّط
+`src/fallback.js` نسخة Canvas 2D بتشتغل لو الجهاز مش بيدعم WebGL أو فقد الـcontext. بتقرا نفس
+المراحل (`src/levels.js`) ونفس التقدّم المحفوظ، فمفيش نسخة تانية من اللعبة أقل.
 
 ## الأصول
 - three.js (MIT) وesbuild (MIT).

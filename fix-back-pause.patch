@@ -1,0 +1,1042 @@
+From c655beecbc88721a51b3a3f8ef178b27b0d55318 Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Fri, 18 Dec 2026 21:22:35 +0200
+Subject: [PATCH 1/2] back key pauses the race instead of quitting the app
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+onBackPressed called finish() unconditionally, so a back press in the middle
+of a race closed the app and threw the run away: a thumb on the wrong edge of
+the phone cost the race. Back never bypassed anything, which was the problem.
+
+The press now belongs to the page. MainActivity asks window.__racerBack what
+to do and closes the activity only when the answer is "exit":
+
+  race            -> pause, overlay up, the run frozen where it was
+  paused          -> ask before leaving: "تسيب السباق؟" with كمّل السباق /
+                     اطلع للمراحل
+  that question   -> closes it, the run is still there
+  result card     -> back to the level list
+  settings card   -> closes it
+  level list      -> exit
+  lost graphics / no page / a page that throws -> exit, so the app can
+                     always be closed; a second press while the first is
+                     still unanswered also exits
+
+Both renderers get it: the 3D mode and the Canvas-2D mode share the same
+overlays, so both register a back handler behind the one entry point in
+index.html. Leaving a race still never touches saved progress.
+
+Tested, not read back:
+  test/backkey  the real MainActivity compiled against a stand-in framework,
+                driven with real KeyEvents through dispatchKeyEvent: 10/10.
+                It fails against the previous onBackPressed (0 presses
+                reached the page), so it can tell the two apart.
+  test/back.mjs reads the exact BACK_JS expression out of MainActivity.java
+                and sends it to the page: 22/22 presses in the 3D mode and
+                10/10 in the 2D mode, including the frozen-run check, the
+                countdown, the result card and the level list.
+  test/digits.mjs still 12/12.
+---
+ .gitignore                                    |   1 +
+ .../com/moffr77/racer3d/MainActivity.java     |  38 ++-
+ package.json                                  |   4 +-
+ src/fallback.js                               |  31 +++
+ src/index.html                                |  27 ++
+ src/main.js                                   |  32 +++
+ test/back.mjs                                 | 263 ++++++++++++++++++
+ test/backkey/BackKeyTest.java                 |  80 ++++++
+ .../android/annotation/SuppressLint.java      |   2 +
+ test/backkey/android/app/Activity.java        |  34 +++
+ test/backkey/android/os/Build.java            |   4 +
+ test/backkey/android/os/Bundle.java           |   2 +
+ test/backkey/android/view/KeyEvent.java       |  13 +
+ test/backkey/android/view/View.java           |  15 +
+ test/backkey/android/view/Window.java         |   7 +
+ test/backkey/android/view/WindowManager.java  |   4 +
+ .../backkey/android/webkit/ValueCallback.java |   2 +
+ .../android/webkit/WebChromeClient.java       |   2 +
+ test/backkey/android/webkit/WebSettings.java  |  14 +
+ test/backkey/android/webkit/WebView.java      |  34 +++
+ .../backkey/android/webkit/WebViewClient.java |   2 +
+ test/backkey/run.sh                           |  12 +
+ 22 files changed, 621 insertions(+), 2 deletions(-)
+ create mode 100644 test/back.mjs
+ create mode 100644 test/backkey/BackKeyTest.java
+ create mode 100644 test/backkey/android/annotation/SuppressLint.java
+ create mode 100644 test/backkey/android/app/Activity.java
+ create mode 100644 test/backkey/android/os/Build.java
+ create mode 100644 test/backkey/android/os/Bundle.java
+ create mode 100644 test/backkey/android/view/KeyEvent.java
+ create mode 100644 test/backkey/android/view/View.java
+ create mode 100644 test/backkey/android/view/Window.java
+ create mode 100644 test/backkey/android/view/WindowManager.java
+ create mode 100644 test/backkey/android/webkit/ValueCallback.java
+ create mode 100644 test/backkey/android/webkit/WebChromeClient.java
+ create mode 100644 test/backkey/android/webkit/WebSettings.java
+ create mode 100644 test/backkey/android/webkit/WebView.java
+ create mode 100644 test/backkey/android/webkit/WebViewClient.java
+ create mode 100755 test/backkey/run.sh
+
+diff --git a/.gitignore b/.gitignore
+index d3920bc..1c3ad37 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -16,3 +16,4 @@ dist_before/
+ dist_orig/
+ *.idsig
+ tunnel_pending.js.txt
++/build/
+diff --git a/android/java/com/moffr77/racer3d/MainActivity.java b/android/java/com/moffr77/racer3d/MainActivity.java
+index 21f9db3..3f92887 100644
+--- a/android/java/com/moffr77/racer3d/MainActivity.java
++++ b/android/java/com/moffr77/racer3d/MainActivity.java
+@@ -10,9 +10,15 @@ import android.view.WindowManager;
+ import android.webkit.WebChromeClient;
+ import android.webkit.WebSettings;
+ import android.webkit.WebView;
++import android.webkit.ValueCallback;
+ import android.webkit.WebViewClient;
+ 
+ public class MainActivity extends Activity {
++    // Asked once per back press. A page that never loaded, or one whose script
++    // threw, answers 'exit' so the app can always be closed.
++    private static final String BACK_JS =
++        "(function(){try{return String(window.__racerBack?window.__racerBack():'exit');}catch(e){return 'exit';}})()";
++
+     private WebView web;
+ 
+     @SuppressLint("SetJavaScriptEnabled")
+@@ -79,8 +85,38 @@ public class MainActivity extends Activity {
+         hideSystemUi();
+     }
+ 
++    // The back key belongs to the game. Calling finish() here quit the app in
++    // the middle of a race: the run was lost to a thumb on the wrong edge of the
++    // phone. So every press is offered to the page first, and only the page's
++    // answer 'exit' closes the activity. The page pauses the race, closes a card
++    // or steps back to the level list, and says what it did.
++    private boolean backPending;
++
+     @Override
+     public void onBackPressed() {
+-        finish();
++        if (web == null) {
++            finish();
++            return;
++        }
++        // A page that cannot answer must never trap the player inside the app:
++        // a second press while the first is still unanswered exits.
++        if (backPending) {
++            finish();
++            return;
++        }
++        backPending = true;
++        try {
++            web.evaluateJavascript(BACK_JS, new ValueCallback<String>() {
++                @Override
++                public void onReceiveValue(String value) {
++                    backPending = false;
++                    String state = value == null ? "" : value.replace("\"", "");
++                    if (state.isEmpty() || state.equals("exit")) finish();
++                }
++            });
++        } catch (Throwable t) {
++            backPending = false;
++            finish();
++        }
+     }
+ }
+diff --git a/package.json b/package.json
+index 263488b..2f0eca1 100644
+--- a/package.json
++++ b/package.json
+@@ -5,7 +5,9 @@
+   "description": "RACER 3D - a Three.js racing game running inside an Android WebView",
+   "scripts": {
+     "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2019 --outfile=dist/bundle.js && esbuild src/fallback.js --bundle --minify --format=iife --target=es2019 --outfile=dist/fallback.js && cp src/index.html dist/",
+-    "test:digits": "node test/digits.mjs"
++    "test:digits": "node test/digits.mjs",
++    "test:back": "node test/back.mjs",
++    "test:backkey": "bash test/backkey/run.sh"
+   },
+   "dependencies": {
+     "puppeteer-core": "^26.2.0",
+diff --git a/src/fallback.js b/src/fallback.js
+index a16f32b..603804d 100644
+--- a/src/fallback.js
++++ b/src/fallback.js
+@@ -164,6 +164,7 @@ function startLevel(n) {
+   elLevel.classList.remove('show');
+   elPause.classList.remove('show');
+   elResult.classList.remove('show');
++  if (typeof showLeave === 'function') showLeave(false);
+   if (elCount) elCount.classList.add('on');
+   if (elCountTxt) { elCountTxt.textContent = '3'; elCountTxt.classList.remove('go'); }
+   hud();
+@@ -173,6 +174,7 @@ function showMenu() {
+   race.mode = 'menu';
+   elPause.classList.remove('show');
+   elResult.classList.remove('show');
++  if (typeof showLeave === 'function') showLeave(false);
+   elLevel.classList.add('show');
+   if (elCount) elCount.classList.remove('on');
+   buildGrid();
+@@ -813,6 +815,34 @@ addEventListener('keyup', (e) => {
+   else if (e.key === 'ArrowDown') input.brake = false;
+ });
+ 
++// ---------------------------------------------------------------- back key
++// Same rule as the 3D mode: back pauses a race instead of quitting the app,
++// and the second press asks before the run is thrown away.
++const elLeave = $('leaveScreen');
++const elGlLost = $('glLost');
++
++function showLeave(on) {
++  if (elLeave) elLeave.classList.toggle('show', !!on);
++}
++
++function backStep() {
++  if (elGlLost && elGlLost.classList.contains('show')) return 'exit';
++  if (elLeave && elLeave.classList.contains('show')) { showLeave(false); return 'paused'; }
++  if (race.mode === 'race') {
++    race.mode = 'paused';
++    if (elPause) elPause.classList.add('show');
++    return 'paused';
++  }
++  if (race.mode === 'paused') { showLeave(true); return 'paused'; }
++  if (race.mode === 'done') { showMenu(); return 'menu'; }
++  return 'exit';
++}
++
++const btnStayRace = $('btnStayRace');
++if (btnStayRace) btnStayRace.addEventListener('click', () => showLeave(false));
++const btnLeaveRace = $('btnLeaveRace');
++if (btnLeaveRace) btnLeaveRace.addEventListener('click', () => { showLeave(false); showMenu(); });
++
+ const btnPause = $('btnPause');
+ if (btnPause) btnPause.addEventListener('click', () => {
+   if (race.mode !== 'race') return;
+@@ -884,6 +914,7 @@ requestAnimationFrame(frame);
+ 
+ window.__soft = {
+   start: startLevel,
++  back: backStep,
+   autopilot: (on) => { autopilot = !!on; },
+   car, race, levels: LEVELS,
+   info: () => ({ mode: race.mode, speed: car.speed, lap: car.lap, idx: car.idx, onRoad: car.onRoad, position: race.position, time: race.time, len: TRACK_LEN, count: COUNT }),
+diff --git a/src/index.html b/src/index.html
+index 63fb1b6..e7d7c14 100644
+--- a/src/index.html
++++ b/src/index.html
+@@ -225,6 +225,7 @@
+     background:linear-gradient(180deg,rgba(20,16,11,.98),rgba(8,6,4,.99));
+     border:1px solid var(--line);box-shadow:var(--shadow)}
+   .card h2{font-size:clamp(16px,3.6vmin,24px);font-weight:800;letter-spacing:.02em;color:var(--cream);margin-bottom:1.1vmin}
++  .card p.note{font-size:clamp(13px,2.7vmin,16px);line-height:1.75;color:var(--muted);margin:0 auto 1.4vmin;max-width:62vmin}
+   .bigStars{font-size:7vmin;letter-spacing:.6vmin;color:#5a4a22;margin:1vmin 0 1.6vmin;
+     -webkit-text-stroke:1px rgba(240,198,92,.35)}
+   .bigStars i{font-style:normal;color:#ffd166;-webkit-text-stroke:0;
+@@ -384,6 +385,18 @@
+   </div>
+ </div>
+ 
++<!-- leaving a race is a decision, not a side effect of a thumb on the back key -->
++<div id="leaveScreen" class="overlay">
++  <div class="card">
++    <h2>تسيب السباق؟</h2>
++    <p class="note">السباق اللي جاري هيتلغي وهترجع للمراحل. النجوم اللي كسبتها قبل كده محفوظة.</p>
++    <div class="actions grid2">
++      <button class="act" id="btnStayRace">كمّل السباق</button>
++      <button class="act ghost" id="btnLeaveRace">اطلع للمراحل</button>
++    </div>
++  </div>
++</div>
++
+ <!-- settings -->
+ <div id="settingsScreen" class="overlay">
+   <div class="card">
+@@ -475,6 +488,20 @@
+     }
+     window.__racerFatal = fatal;
+ 
++    // The back key belongs to the game, not to the activity: MainActivity asks
++    // this one function what a press should do, and only the answer 'exit'
++    // closes the app. Everything else is handled here: pause the race, close a
++    // card, step back to the level list. One entry point for both renderers,
++    // because the player cannot tell which one is running and should not have
++    // to: whichever mode registered itself gets the press.
++    window.__racerBack = function () {
++      try {
++        if (window.__soft && typeof window.__soft.back === 'function') return String(window.__soft.back());
++        if (typeof window.__racer3dBack === 'function') return String(window.__racer3dBack());
++      } catch (e) { return 'exit'; }
++      return 'exit';
++    };
++
+     function startSoft() {
+       if (window.__racerSoftTrying) return;
+       window.__racerSoftTrying = true;
+diff --git a/src/main.js b/src/main.js
+index 5b32729..1804ca6 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -1110,6 +1110,7 @@ function showMenu() {
+   elLevelScreen.classList.add('show');
+   elPause.classList.remove('show');
+   elResult.classList.remove('show');
++  showLeave(false);
+   if (elSettings) elSettings.classList.remove('show');
+   document.getElementById('hud').style.display = 'none';
+   renderLevels();
+@@ -1162,6 +1163,7 @@ function startLevel(n) {
+   elLevelScreen.classList.remove('show');
+   elPause.classList.remove('show');
+   elResult.classList.remove('show');
++  showLeave(false);
+   document.getElementById('hud').style.display = 'block';
+   race.mode = 'race';
+   hud();
+@@ -1198,6 +1200,34 @@ function finishLevel() {
+   elResult.classList.add('show');
+ }
+ 
++// ---------------------------------------------------------------- back key
++// A back press never throws a race away. The first press pauses it, the second
++// asks whether to leave, and the run survives both: a thumb on the wrong edge
++// of the phone used to quit the app and lose the race.
++const elLeave = document.getElementById('leaveScreen');
++const elGlLost = document.getElementById('glLost');
++
++function showLeave(on) {
++  if (elLeave) elLeave.classList.toggle('show', !!on);
++}
++
++function backStep() {
++  // a card that has to be read (lost graphics, a boot failure) is not a race to
++  // pause: back there means "let me out"
++  if (elGlLost && elGlLost.classList.contains('show')) return 'exit';
++  // the question itself is the first thing to close, so back never stacks it
++  if (elLeave && elLeave.classList.contains('show')) { showLeave(false); return 'paused'; }
++  if (elSettings && elSettings.classList.contains('show')) {
++    closeSettings();
++    return race.mode === 'paused' ? 'paused' : 'menu';
++  }
++  if (race.mode === 'race') { pauseRace(); return 'paused'; }
++  if (race.mode === 'paused') { showLeave(true); return 'paused'; }
++  if (race.mode === 'result') { showMenu(); return 'menu'; }
++  return 'exit';
++}
++window.__racer3dBack = backStep;
++
+ function pauseRace() {
+   if (race.mode !== 'race') return;
+   race.mode = 'paused';
+@@ -1410,6 +1440,8 @@ wire('btnSettings', openSettings);
+ wire('btnSettings2', openSettings);
+ wire('btnCloseSettings', closeSettings);
+ wire('btnResume', resumeRace);
++wire('btnStayRace', () => showLeave(false));
++wire('btnLeaveRace', () => { showLeave(false); showMenu(); });
+ wire('btnRestart', () => startLevel(level.n));
+ wire('btnMenu', showMenu);
+ wire('btnRetry', () => startLevel(level.n));
+diff --git a/test/back.mjs b/test/back.mjs
+new file mode 100644
+index 0000000..3391b6b
+--- /dev/null
++++ b/test/back.mjs
+@@ -0,0 +1,263 @@
++// The Android back key, pressed for real.
++//
++// MainActivity offers every back press to the page (window.__racerBack) and
++// closes the app only when the page answers 'exit'. This test presses that key
++// the way the app does: it reads the exact JavaScript expression out of
++// MainActivity.java, sends it to the page, and checks what the game did with
++// it. Nothing here calls the pause function directly, so the test fails if the
++// wiring between the activity and the page is broken.
++//
++// Usage: node test/back.mjs [path-to-dist]        (default: dist)
++// Exit code 0 = every press behaved, 1 = one did not.
++import puppeteer from 'puppeteer-core';
++import { fileURLToPath } from 'node:url';
++import { dirname, resolve, join } from 'node:path';
++import { readFileSync, mkdirSync } from 'node:fs';
++
++const here = dirname(fileURLToPath(import.meta.url));
++// optional phase argument, so the three walks can run one at a time on a slow
++// machine: 3d | soft | shots (default: all)
++const PHASES = ['3d', 'soft', 'shots'];
++const phase = PHASES.includes(process.argv[2]) ? process.argv[2] : 'all';
++const distArg = phase === 'all' && process.argv[2] !== 'all' ? process.argv[2] : process.argv[3];
++const dist = resolve(distArg || resolve(here, '..', 'dist'));
++const index = join(dist, 'index.html');
++const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
++const SHOTS = process.env.SHOTS || '/tmp/shots-back';
++mkdirSync(SHOTS, { recursive: true });
++
++// the press the activity sends, taken from the activity itself
++const java = readFileSync(resolve(here, '..', 'android', 'java', 'com', 'moffr77', 'racer3d', 'MainActivity.java'), 'utf8');
++const m = java.match(/BACK_JS\s*=\s*([\s\S]*?);\n/);
++if (!m) throw new Error('could not find BACK_JS in MainActivity.java');
++const BACK_JS = m[1].split('\n').map((l) => l.trim()).filter(Boolean)
++  .map((l) => l.replace(/^"/, '').replace(/"$/, '')).join('');
++if (!BACK_JS.includes('__racerBack')) throw new Error('BACK_JS does not call window.__racerBack');
++
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const T0 = Date.now();
++const results = [];
++function check(name, ok, detail) {
++  results.push({ name, ok: !!ok, detail: detail || '' });
++  const t = ((Date.now() - T0) / 1000).toFixed(1) + 's';
++  console.log((ok ? 'ok    ' : 'FAIL  ') + t.padEnd(7) + name + (ok || !detail ? '' : '  [' + detail + ']'));
++}
++
++// one press: the same expression the activity evaluates, so a page that never
++// answers and a page that throws are both visible here
++async function press(page) {
++  const v = await page.evaluate(BACK_JS);
++  return String(v).replace(/"/g, '');
++}
++
++async function open(browser, { soft = false, viewport = { width: 360, height: 640 } } = {}) {
++  const page = await browser.newPage();
++  await page.setViewport(viewport);
++  await page.evaluateOnNewDocument((isSoft) => {
++    try {
++      if (isSoft) localStorage.setItem('racer3d.mode', 'soft');
++      else localStorage.removeItem('racer3d.mode');
++    } catch (e) {}
++  }, soft);
++  page.on('pageerror', (e) => console.log('pageerror: ' + e.message));
++  await page.goto('file://' + index, { waitUntil: 'load', timeout: 60000 });
++  await page.waitForFunction(soft ? 'window.__soft && window.__soft.info' : 'window.__racer3dOK && window.__game',
++    { timeout: 60000 });
++  return page;
++}
++
++const shown = (page, id) => page.evaluate((i) => {
++  const e = document.getElementById(i);
++  return !!e && e.classList.contains('show');
++}, id);
++const state3d = (page) => page.evaluate(() => {
++  const g = window.__game;
++  const i = g.info();
++  return { mode: g.race.mode, time: i.raceTime, x: +i.pos.x.toFixed(3), z: +i.pos.z.toFixed(3),
++    speed: +i.speed.toFixed(3), unlocked: g.progress.unlocked, started: i.started };
++});
++const stateSoft = (page) => page.evaluate(() => {
++  const i = window.__soft.info();
++  return { mode: i.mode, time: +i.time.toFixed(3), speed: +i.speed.toFixed(3), idx: i.idx };
++});
++async function shot(page, name) {
++  await page.screenshot({ path: join(SHOTS, name + '.png') });
++}
++
++// ---------------------------------------------------------------- 3D mode
++async function walk3d(browser) {
++  const page = await open(browser);
++  // a race in progress, with the countdown behind it
++  // a race under way: freeze the render loop so the run is reproducible, skip
++  // the lights (they are timed by the render loop, not by the simulation), then
++  // step four seconds of simulation
++  await page.evaluate(() => {
++    const g = window.__game;
++    g.freeze(true); g.startLevel(1); g.race.count = 0; g.state.started = true; g.tick(1 / 60, 60);
++  });
++  const racing = await state3d(page);
++  check('3D: a race is running', racing.mode === 'race' && racing.time > 0 && racing.started, JSON.stringify(racing));
++
++  // press 1: pause, do not exit
++  const a = await press(page);
++  check('3D press 1 answers paused', a === 'paused', a);
++  check('3D press 1 shows the pause overlay', await shown(page, 'pauseScreen'));
++  const paused = await state3d(page);
++  check('3D press 1 leaves the game paused', paused.mode === 'paused', paused.mode);
++  // frozen: 120 more simulation steps must change nothing
++  await page.evaluate(() => window.__game.tick(1 / 60, 60));
++  const after = await state3d(page);
++  check('3D the run is frozen while paused',
++    after.time === paused.time && after.x === paused.x && after.z === paused.z && after.speed === paused.speed,
++    JSON.stringify({ before: paused, after }));
++
++  // press 2: ask before the run is thrown away
++  const b = await press(page);
++  check('3D press 2 asks to leave', b === 'paused' && await shown(page, 'leaveScreen'), b);
++  check('3D press 2 keeps the pause overlay', await shown(page, 'pauseScreen'));
++
++  // press 3: the question closes, the run is still there
++  const c = await press(page);
++  check('3D press 3 closes the question', c === 'paused' && !(await shown(page, 'leaveScreen')), c);
++  const still = await state3d(page);
++  check('3D nothing was lost by the presses',
++    still.time === racing.time && still.mode === 'paused' && still.unlocked === racing.unlocked,
++    JSON.stringify(still));
++
++  // press 4 then "كمّل السباق": back in the race, same run
++  await press(page);
++  await page.click('#btnStayRace');
++  check('3D «كمّل السباق» closes the question', !(await shown(page, 'leaveScreen')));
++  check('3D «كمّل السباق» leaves the race paused, not restarted', (await state3d(page)).mode === 'paused');
++  await page.click('#btnResume');
++  const resumed = await state3d(page);
++  check('3D resume puts the same run back on the road',
++    resumed.mode === 'race' && resumed.time === racing.time, JSON.stringify(resumed));
++
++  // press 5 pauses the run again, press 6 asks, then "اطلع للمراحل": the level
++  // list, and the stars survive
++  await press(page);
++  const p6 = await press(page);
++  check('3D the press after the pause asks to leave', p6 === 'paused' && await shown(page, 'leaveScreen'), p6);
++  await page.click('#btnLeaveRace');
++  const menu = await state3d(page);
++  check('3D «اطلع للمراحل» returns to the level list',
++    menu.mode === 'menu' && await shown(page, 'levelScreen'), JSON.stringify(menu));
++  check('3D leaving keeps the unlocked levels', menu.unlocked === racing.unlocked, String(menu.unlocked));
++
++  // press on the level list: nothing left to go back to
++  const d = await press(page);
++  check('3D back on the level list exits the app', d === 'exit', d);
++
++  // the settings card closes on a press instead of the app leaving
++  await page.click('#btnSettings');
++  const e1 = await press(page);
++  check('3D back closes the settings card', e1 === 'menu' && !(await shown(page, 'settingsScreen')), e1);
++  check('3D back in settings does not exit', e1 !== 'exit', e1);
++
++  // the result card steps back to the list
++  await page.evaluate(() => { window.__game.startLevel(1); window.__game.finishLevel(); });
++  check('3D the result card is up', await shown(page, 'resultScreen'));
++  const f = await press(page);
++  check('3D back on the result card returns to the list',
++    f === 'menu' && await shown(page, 'levelScreen'), f);
++
++  // a lost graphics context is not a race to pause: that card means "let me out"
++  await page.evaluate(() => document.getElementById('glLost').classList.add('show'));
++  const g = await press(page);
++  check('3D back on the lost-context card exits', g === 'exit', g);
++
++  // a back press during the countdown pauses it, it does not skip it: the
++  // lights stay where they were, and the car never gets a rolling start
++  await page.evaluate(() => { document.getElementById('glLost').classList.remove('show'); window.__game.startLevel(2); });
++  const h = await press(page);
++  const at = await page.evaluate(() => ({ count: window.__game.race.count, mode: window.__game.race.mode, started: window.__game.state.started }));
++  await sleep(500);
++  const later = await page.evaluate(() => ({ count: window.__game.race.count, started: window.__game.state.started }));
++  check('3D back during the countdown pauses',
++    h === 'paused' && at.mode === 'paused' && at.count > 0 && !at.started && later.count === at.count && !later.started,
++    JSON.stringify({ at, later, answer: h }));
++
++  await page.close();
++}
++
++// ---------------------------------------------------------------- soft mode
++async function walkSoft(browser) {
++  const page = await open(browser, { soft: true });
++  await page.evaluate(() => window.__soft.start(1));
++  await sleep(600);
++  const racing = await stateSoft(page);
++  check('soft: a race is running', racing.mode === 'race', JSON.stringify(racing));
++
++  const a = await press(page);
++  check('soft press 1 answers paused', a === 'paused', a);
++  check('soft press 1 shows the pause overlay', await shown(page, 'pauseScreen'));
++  const paused = await stateSoft(page);
++  check('soft press 1 leaves the game paused', paused.mode === 'paused', paused.mode);
++  await sleep(700);
++  const after = await stateSoft(page);
++  check('soft the run is frozen while paused',
++    after.time === paused.time && after.speed === paused.speed && after.idx === paused.idx,
++    JSON.stringify({ paused, after }));
++  await shot(page, 'soft-paused-portrait');
++
++  const b = await press(page);
++  check('soft press 2 asks to leave', b === 'paused' && await shown(page, 'leaveScreen'), b);
++  const c = await press(page);
++  check('soft press 3 closes the question', c === 'paused' && !(await shown(page, 'leaveScreen')), c);
++
++  await press(page);
++  await page.click('#btnLeaveRace');
++  const menu = await stateSoft(page);
++  check('soft «اطلع للمراحل» returns to the level list',
++    menu.mode === 'menu' && await shown(page, 'levelScreen'), JSON.stringify(menu));
++  const d = await press(page);
++  check('soft back on the level list exits the app', d === 'exit', d);
++
++  await page.evaluate(() => { window.__soft.start(1); window.__soft.race.mode = 'done'; });
++  await page.evaluate(() => document.getElementById('resultScreen').classList.add('show'));
++  const e = await press(page);
++  check('soft back on the result card returns to the list', e === 'menu', e);
++  await page.close();
++}
++
++// ---------------------------------------------------------------- run
++const browser = await puppeteer.launch({
++  executablePath: CHROME,
++  headless: 'new',
++  args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=swiftshader', '--enable-unsafe-swiftshader'],
++});
++try {
++  if (phase === 'all' || phase === '3d') await walk3d(browser);
++  if (phase === 'all' || phase === 'soft') await walkSoft(browser);
++  // landscape, because that is how the game is played
++  if (phase === 'all' || phase === 'shots') {
++  const land = await open(browser, { viewport: { width: 844, height: 390 } });
++  await land.evaluate(() => {
++    const g = window.__game;
++    g.freeze(true); g.startLevel(3); g.race.count = 0; g.state.started = true; g.tick(1 / 60, 60);
++  });
++  await press(land);
++  await shot(land, '3d-paused-landscape');
++  await press(land);
++  await shot(land, '3d-leave-landscape');
++  await land.close();
++  const port = await open(browser, { viewport: { width: 390, height: 844 } });
++  await port.evaluate(() => {
++    const g = window.__game;
++    g.freeze(true); g.startLevel(3); g.race.count = 0; g.state.started = true; g.tick(1 / 60, 60);
++  });
++  await press(port);
++  await shot(port, '3d-paused-portrait');
++  await press(port);
++  await shot(port, '3d-leave-portrait');
++  await port.close();
++  }
++} finally {
++  await browser.close();
++}
++
++const bad = results.filter((r) => !r.ok);
++console.log('\n' + (results.length - bad.length) + '/' + results.length + ' presses behaved');
++console.log('screenshots: ' + SHOTS);
++process.exit(bad.length ? 1 : 0);
+diff --git a/test/backkey/BackKeyTest.java b/test/backkey/BackKeyTest.java
+new file mode 100644
+index 0000000..b689919
+--- /dev/null
++++ b/test/backkey/BackKeyTest.java
+@@ -0,0 +1,80 @@
++import android.view.KeyEvent;
++import android.webkit.WebView;
++import com.moffr77.racer3d.MainActivity;
++
++// The back key, pressed on the activity itself.
++//
++// MainActivity used to call finish() straight from onBackPressed, so a back
++// press in the middle of a race closed the app. Now every press is offered to
++// the page and only the page's answer "exit" closes it. This test builds the
++// real MainActivity against a small stand-in for the framework, delivers real
++// KeyEvent objects through dispatchKeyEvent, and checks that the app stays open
++// whenever the page had something to do with the press, and always closes when
++// it did not.
++//
++// Usage: java BackKeyTest        (see test/backkey/run.sh)
++public class BackKeyTest {
++    static int pass = 0, fail = 0;
++
++    static void check(String name, boolean ok, String detail) {
++        if (ok) { pass++; System.out.println("PASS  " + name); }
++        else { fail++; System.out.println("FAIL  " + name + "  [" + detail + "]"); }
++    }
++
++    static MainActivity start() {
++        MainActivity a = new MainActivity();
++        a.__create();
++        return a;
++    }
++
++    static void press(MainActivity a) {
++        a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK));
++        a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK));
++    }
++
++    public static void main(String[] args) {
++        // 1. the page paused the race: the app must stay open
++        MainActivity a = start();
++        WebView w = WebView.last;
++        check("the page is the one the activity loaded", w != null && "file:///android_asset/index.html".equals(w.loaded), String.valueOf(w == null ? null : w.loaded));
++        w.answer = "\"paused\"";
++        press(a);
++        check("one press asks the page once", w.sent.size() == 1, "sent " + w.sent.size());
++        String js = w.sent.isEmpty() ? "" : w.sent.get(0);
++        check("the press asks window.__racerBack", js.contains("__racerBack"), js);
++        check("a paused race does not close the app", !a.isFinishing(), "finishing");
++
++        // 2. the page says there is nothing left: the app closes
++        a = start(); w = WebView.last; w.answer = "\"exit\"";
++        press(a);
++        check("the page's exit closes the app", a.isFinishing(), "still open");
++
++        // 3. the page returns another handled state: still open
++        a = start(); w = WebView.last; w.answer = "\"menu\"";
++        press(a);
++        check("back on the level list keeps the app open", !a.isFinishing(), "finishing");
++
++        // 4. a page that never answers must not trap the player: the second
++        //    press closes the app
++        a = start(); w = WebView.last; w.answer = null;
++        press(a);
++        check("an unanswered press keeps the app open once", !a.isFinishing(), "finishing");
++        press(a);
++        check("the press after an unanswered one closes the app", a.isFinishing(), "still open");
++
++        // 5. a webview that throws (a dead renderer) closes the app, not freezes it
++        a = start(); w = WebView.last; w.throwOnEval = true;
++        press(a);
++        check("a page that throws closes the app instead of freezing it", a.isFinishing(), "still open");
++
++        // 6. the shipped behaviour this replaced: a bare finish() would fail all
++        //    of the above, so the test can tell the two apart
++        a = start(); w = WebView.last; w.answer = "\"paused\"";
++        press(a);
++        press(a);
++        check("two presses with the page answering never close the app", !a.isFinishing(), "finishing");
++
++        System.out.println("\n" + pass + "/" + (pass + fail) + " checks passed");
++        System.exit(fail == 0 ? 0 : 1);
++    }
++}
+diff --git a/test/backkey/android/annotation/SuppressLint.java b/test/backkey/android/annotation/SuppressLint.java
+new file mode 100644
+index 0000000..8110ebc
+--- /dev/null
++++ b/test/backkey/android/annotation/SuppressLint.java
+@@ -0,0 +1,2 @@
++package android.annotation;
++public @interface SuppressLint { String[] value(); }
+diff --git a/test/backkey/android/app/Activity.java b/test/backkey/android/app/Activity.java
+new file mode 100644
+index 0000000..bd07f28
+--- /dev/null
++++ b/test/backkey/android/app/Activity.java
+@@ -0,0 +1,34 @@
++package android.app;
++import android.os.Bundle;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.Window;
++import android.view.WindowManager;
++// The parts of Activity that MainActivity touches, plus the one piece of
++// framework behaviour the back key depends on: dispatchKeyEvent hands a
++// KEYCODE_BACK press to onBackPressed. Everything else is recorded, not faked
++// into doing anything.
++public class Activity {
++    private final Window window = new Window();
++    private View content;
++    private boolean finishing;
++    protected void onCreate(Bundle b) {}
++    protected void onPause() {}
++    protected void onResume() {}
++    public void onWindowFocusChanged(boolean f) {}
++    public void onBackPressed() { finish(); }
++    public void finish() { finishing = true; }
++    public boolean isFinishing() { return finishing; }
++    public Window getWindow() { return window; }
++    public void requestWindowFeature(int f) {}
++    public void setContentView(View v) { content = v; }
++    public View getContentView() { return content; }
++    public void __create() { onCreate(new Bundle()); }
++    public boolean dispatchKeyEvent(KeyEvent e) {
++        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
++            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) onBackPressed();
++            return true;
++        }
++        return false;
++    }
++}
+diff --git a/test/backkey/android/os/Build.java b/test/backkey/android/os/Build.java
+new file mode 100644
+index 0000000..ccd3632
+--- /dev/null
++++ b/test/backkey/android/os/Build.java
+@@ -0,0 +1,4 @@
++package android.os;
++public class Build {
++    public static class VERSION { public static final int SDK_INT = 34; }
++}
+diff --git a/test/backkey/android/os/Bundle.java b/test/backkey/android/os/Bundle.java
+new file mode 100644
+index 0000000..8cb0157
+--- /dev/null
++++ b/test/backkey/android/os/Bundle.java
+@@ -0,0 +1,2 @@
++package android.os;
++public class Bundle {}
+diff --git a/test/backkey/android/view/KeyEvent.java b/test/backkey/android/view/KeyEvent.java
+new file mode 100644
+index 0000000..96f8918
+--- /dev/null
++++ b/test/backkey/android/view/KeyEvent.java
+@@ -0,0 +1,13 @@
++package android.view;
++// A real KeyEvent as the framework delivers it: the activity's dispatchKeyEvent
++// gets one of these, and the back key arrives as ACTION_DOWN then ACTION_UP.
++public class KeyEvent {
++    public static final int ACTION_DOWN = 0;
++    public static final int ACTION_UP = 1;
++    public static final int KEYCODE_BACK = 4;
++    private final int action, code;
++    public KeyEvent(int action, int code) { this.action = action; this.code = code; }
++    public int getAction() { return action; }
++    public int getKeyCode() { return code; }
++    public int getRepeatCount() { return 0; }
++}
+diff --git a/test/backkey/android/view/View.java b/test/backkey/android/view/View.java
+new file mode 100644
+index 0000000..1b96b4b
+--- /dev/null
++++ b/test/backkey/android/view/View.java
+@@ -0,0 +1,15 @@
++package android.view;
++// Enough of android.view.View for MainActivity: the immersive flags and the
++// long-click listener it installs to keep the WebView from selecting text.
++public class View {
++    public static final int SYSTEM_UI_FLAG_IMMERSIVE_STICKY = 4096;
++    public static final int SYSTEM_UI_FLAG_FULLSCREEN = 4;
++    public static final int SYSTEM_UI_FLAG_HIDE_NAVIGATION = 2;
++    public static final int SYSTEM_UI_FLAG_LAYOUT_STABLE = 256;
++    public static final int SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN = 1024;
++    public static final int SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION = 512;
++    public int lastSystemUi = 0;
++    public void setSystemUiVisibility(int v) { lastSystemUi = v; }
++    public interface OnLongClickListener { boolean onLongClick(View v); }
++    public void setOnLongClickListener(OnLongClickListener l) {}
++}
+diff --git a/test/backkey/android/view/Window.java b/test/backkey/android/view/Window.java
+new file mode 100644
+index 0000000..92420f2
+--- /dev/null
++++ b/test/backkey/android/view/Window.java
+@@ -0,0 +1,7 @@
++package android.view;
++public class Window {
++    public static final int FEATURE_NO_TITLE = 1;
++    public final View decor = new View();
++    public void addFlags(int f) {}
++    public View getDecorView() { return decor; }
++}
+diff --git a/test/backkey/android/view/WindowManager.java b/test/backkey/android/view/WindowManager.java
+new file mode 100644
+index 0000000..1c3a253
+--- /dev/null
++++ b/test/backkey/android/view/WindowManager.java
+@@ -0,0 +1,4 @@
++package android.view;
++public interface WindowManager {
++    class LayoutParams { public static final int FLAG_KEEP_SCREEN_ON = 128; }
++}
+diff --git a/test/backkey/android/webkit/ValueCallback.java b/test/backkey/android/webkit/ValueCallback.java
+new file mode 100644
+index 0000000..81077df
+--- /dev/null
++++ b/test/backkey/android/webkit/ValueCallback.java
+@@ -0,0 +1,2 @@
++package android.webkit;
++public interface ValueCallback<T> { void onReceiveValue(T value); }
+diff --git a/test/backkey/android/webkit/WebChromeClient.java b/test/backkey/android/webkit/WebChromeClient.java
+new file mode 100644
+index 0000000..f110d89
+--- /dev/null
++++ b/test/backkey/android/webkit/WebChromeClient.java
+@@ -0,0 +1,2 @@
++package android.webkit;
++public class WebChromeClient {}
+diff --git a/test/backkey/android/webkit/WebSettings.java b/test/backkey/android/webkit/WebSettings.java
+new file mode 100644
+index 0000000..78d0100
+--- /dev/null
++++ b/test/backkey/android/webkit/WebSettings.java
+@@ -0,0 +1,14 @@
++package android.webkit;
++public class WebSettings {
++    public static final int LOAD_NO_CACHE = 2;
++    public void setJavaScriptEnabled(boolean b) {}
++    public void setDomStorageEnabled(boolean b) {}
++    public void setAllowFileAccess(boolean b) {}
++    public void setMediaPlaybackRequiresUserGesture(boolean b) {}
++    public void setSupportZoom(boolean b) {}
++    public void setBuiltInZoomControls(boolean b) {}
++    public void setDisplayZoomControls(boolean b) {}
++    public void setUseWideViewPort(boolean b) {}
++    public void setLoadWithOverviewMode(boolean b) {}
++    public void setCacheMode(int m) {}
++}
+diff --git a/test/backkey/android/webkit/WebView.java b/test/backkey/android/webkit/WebView.java
+new file mode 100644
+index 0000000..db90c72
+--- /dev/null
++++ b/test/backkey/android/webkit/WebView.java
+@@ -0,0 +1,34 @@
++package android.webkit;
++import android.app.Activity;
++import android.view.View;
++import java.util.ArrayList;
++import java.util.List;
++// The page side of the app, with the one behaviour this test needs: what the
++// activity sends, and what the page answers. `answer` is what the page returns
++// for the next evaluateJavascript; null models a page that never answers.
++public class WebView extends View {
++    public static WebView last;
++    public final List<String> sent = new ArrayList<String>();
++    public String answer;
++    public boolean throwOnEval;
++    public String loaded;
++    private final WebSettings settings = new WebSettings();
++
++    public WebView(Activity a) { last = this; }
++    public WebSettings getSettings() { return settings; }
++    public void setBackgroundColor(int c) {}
++    public void setVerticalScrollBarEnabled(boolean b) {}
++    public void setHorizontalScrollBarEnabled(boolean b) {}
++    public void setLongClickable(boolean b) {}
++    public void setHapticFeedbackEnabled(boolean b) {}
++    public void setWebViewClient(WebViewClient c) {}
++    public void setWebChromeClient(WebChromeClient c) {}
++    public void loadUrl(String url) { loaded = url; }
++    public void onPause() {}
++    public void onResume() {}
++    public void evaluateJavascript(String js, ValueCallback<String> cb) {
++        sent.add(js);
++        if (throwOnEval) throw new IllegalStateException("webview is gone");
++        if (answer != null && cb != null) cb.onReceiveValue(answer);
++    }
++}
+diff --git a/test/backkey/android/webkit/WebViewClient.java b/test/backkey/android/webkit/WebViewClient.java
+new file mode 100644
+index 0000000..bf7ec62
+--- /dev/null
++++ b/test/backkey/android/webkit/WebViewClient.java
+@@ -0,0 +1,2 @@
++package android.webkit;
++public class WebViewClient {}
+diff --git a/test/backkey/run.sh b/test/backkey/run.sh
+new file mode 100755
+index 0000000..b017d00
+--- /dev/null
++++ b/test/backkey/run.sh
+@@ -0,0 +1,12 @@
++#!/bin/bash
++# Builds the real MainActivity against the stand-in framework in this directory
++# and runs the back-key checks. No Android SDK, no device: this is the decision
++# the activity makes, tested with real KeyEvents.
++set -e
++cd "$(dirname "$0")/../.."
++OUT=build/backkey
++rm -rf "$OUT" && mkdir -p "$OUT"
++JAVAC="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
++JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
++"$JAVAC" -nowarn -d "$OUT" $(find test/backkey/android -name '*.java') test/backkey/BackKeyTest.java android/java/com/moffr77/racer3d/MainActivity.java
++"$JAVA" -cp "$OUT" BackKeyTest
+-- 
+2.34.1
+
+
+From 80beff8bcf759c93f94cf69651680f3d2070eab4 Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Fri, 18 Dec 2026 21:26:00 +0200
+Subject: [PATCH 2/2] =?UTF-8?q?drop=20the=20shadda=20from=20button=20label?=
+ =?UTF-8?q?s:=20=D9=83=D9=85=D9=84,=20=D8=AC=D8=B1=D8=A8,=20=D9=85=D8=A8?=
+ =?UTF-8?q?=D8=B3=D8=B7?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A shadda at 14px on a gold field is not legible: the mark fuses with the
+letter under it, and «كمّل» read as «كفل» in a screenshot review. The string
+was right and the render was right; the size is what makes it ambiguous.
+
+Standard Arabic interface text drops the shadda in labels, and nobody reads
+«كمل» as a different word, so every button label loses it. Running prose keeps
+its normal orthography, where the type is larger and the word is inside a
+sentence.
+
+Buttons: كمل · كمل السباق · جرب تاني · شغل الوضع المبسط · الوضع المبسط ·
+الوضع: مبسط (set by JS in both renderers). test:backkey still 10/10.
+---
+ src/fallback.js |  2 +-
+ src/index.html  | 14 +++++++-------
+ src/main.js     |  2 +-
+ 3 files changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/src/fallback.js b/src/fallback.js
+index 603804d..c74e7d4 100644
+--- a/src/fallback.js
++++ b/src/fallback.js
+@@ -906,7 +906,7 @@ requestAnimationFrame(frame);
+ (function announceSoft() {
+   const b = $('btnMode');
+   if (b) {
+-    b.textContent = 'الوضع: مبسّط';
++    b.textContent = 'الوضع: مبسط';
+     b.classList.add('flash');
+     setTimeout(() => b.classList.remove('flash'), 1800);
+   }
+diff --git a/src/index.html b/src/index.html
+index e7d7c14..af45e7d 100644
+--- a/src/index.html
++++ b/src/index.html
+@@ -360,7 +360,7 @@
+       <div class="sub">اختر المرحلة</div>
+     </div>
+     <div class="sub" id="progressTxt">0 / 50</div>
+-    <button class="act ghost" id="btnMode">الوضع: مبسّط</button>
++    <button class="act ghost" id="btnMode">الوضع: مبسط</button>
+     <button class="act ghost gear" id="btnSettings">الإعدادات</button>
+   </div>
+   <div id="levelGrid"></div>
+@@ -377,7 +377,7 @@
+       <div><span>الدقة (عرض × ارتفاع)</span><b id="perfRes">-</b></div>
+     </div>
+     <div class="actions grid2">
+-      <button class="act" id="btnResume">كمّل</button>
++      <button class="act" id="btnResume">كمل</button>
+       <button class="act ghost" id="btnRestart">إعادة</button>
+       <button class="act ghost" id="btnSettings2">الإعدادات</button>
+       <button class="act ghost" id="btnMenu">المراحل</button>
+@@ -391,7 +391,7 @@
+     <h2>تسيب السباق؟</h2>
+     <p class="note">السباق اللي جاري هيتلغي وهترجع للمراحل. النجوم اللي كسبتها قبل كده محفوظة.</p>
+     <div class="actions grid2">
+-      <button class="act" id="btnStayRace">كمّل السباق</button>
++      <button class="act" id="btnStayRace">كمل السباق</button>
+       <button class="act ghost" id="btnLeaveRace">اطلع للمراحل</button>
+     </div>
+   </div>
+@@ -441,8 +441,8 @@
+     <p class="fatalMsg" id="errMsg">التطبيق محتاج WebGL لتشغيل الرسومات ثلاثية الأبعاد.</p>
+     <details id="errDetailBox"><summary>تفاصيل تقنية</summary><pre id="errDetail"></pre></details>
+     <div class="actions">
+-      <button class="act" id="btnRetryGL">جرّب تاني</button>
+-      <button class="act ghost" id="btnSoftMode">شغّل الوضع المبسّط</button>
++      <button class="act" id="btnRetryGL">جرب تاني</button>
++      <button class="act ghost" id="btnSoftMode">شغل الوضع المبسط</button>
+     </div>
+   </div>
+ </div>
+@@ -452,8 +452,8 @@
+     <h2>الرسومات وقفت مؤقتًا</h2>
+     <p class="fatalMsg">التطبيق بيحاول يرجّع الرسم. اللعبة واقفة لحد ما يرجع، ومفيش أي تقدم بيضيع.</p>
+     <div class="actions">
+-      <button class="act" id="btnGLRetry">جرّب تاني</button>
+-      <button class="act ghost" id="btnGLSoft">الوضع المبسّط</button>
++      <button class="act" id="btnGLRetry">جرب تاني</button>
++      <button class="act ghost" id="btnGLSoft">الوضع المبسط</button>
+     </div>
+   </div>
+ </div>
+diff --git a/src/main.js b/src/main.js
+index 1804ca6..2fd21d7 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -1425,7 +1425,7 @@ function startSoftAt(n) {
+ }
+ function modeLabel() {
+   const b = document.getElementById('btnMode');
+-  if (b) b.textContent = racerMode() === 'soft' ? 'الوضع: مبسّط' : 'الوضع: 3D';
++  if (b) b.textContent = racerMode() === 'soft' ? 'الوضع: مبسط' : 'الوضع: 3D';
+ }
+ 
+ function wire(id, fn) {
+-- 
+2.34.1

@@ -1110,6 +1110,7 @@ function showMenu() {
   elLevelScreen.classList.add('show');
   elPause.classList.remove('show');
   elResult.classList.remove('show');
+  showLeave(false);
   if (elSettings) elSettings.classList.remove('show');
   document.getElementById('hud').style.display = 'none';
   renderLevels();
@@ -1162,6 +1163,7 @@ function startLevel(n) {
   elLevelScreen.classList.remove('show');
   elPause.classList.remove('show');
   elResult.classList.remove('show');
+  showLeave(false);
   document.getElementById('hud').style.display = 'block';
   race.mode = 'race';
   hud();
@@ -1197,6 +1199,34 @@ function finishLevel() {
   if (btnNext) btnNext.disabled = !won || level.n >= levels.length;
   elResult.classList.add('show');
 }
+
+// ---------------------------------------------------------------- back key
+// A back press never throws a race away. The first press pauses it, the second
+// asks whether to leave, and the run survives both: a thumb on the wrong edge
+// of the phone used to quit the app and lose the race.
+const elLeave = document.getElementById('leaveScreen');
+const elGlLost = document.getElementById('glLost');
+
+function showLeave(on) {
+  if (elLeave) elLeave.classList.toggle('show', !!on);
+}
+
+function backStep() {
+  // a card that has to be read (lost graphics, a boot failure) is not a race to
+  // pause: back there means "let me out"
+  if (elGlLost && elGlLost.classList.contains('show')) return 'exit';
+  // the question itself is the first thing to close, so back never stacks it
+  if (elLeave && elLeave.classList.contains('show')) { showLeave(false); return 'paused'; }
+  if (elSettings && elSettings.classList.contains('show')) {
+    closeSettings();
+    return race.mode === 'paused' ? 'paused' : 'menu';
+  }
+  if (race.mode === 'race') { pauseRace(); return 'paused'; }
+  if (race.mode === 'paused') { showLeave(true); return 'paused'; }
+  if (race.mode === 'result') { showMenu(); return 'menu'; }
+  return 'exit';
+}
+window.__racer3dBack = backStep;
 
 function pauseRace() {
   if (race.mode !== 'race') return;
@@ -1395,7 +1425,7 @@ function startSoftAt(n) {
 }
 function modeLabel() {
   const b = document.getElementById('btnMode');
-  if (b) b.textContent = racerMode() === 'soft' ? 'الوضع: مبسّط' : 'الوضع: 3D';
+  if (b) b.textContent = racerMode() === 'soft' ? 'الوضع: مبسط' : 'الوضع: 3D';
 }
 
 function wire(id, fn) {
@@ -1410,6 +1440,8 @@ wire('btnSettings', openSettings);
 wire('btnSettings2', openSettings);
 wire('btnCloseSettings', closeSettings);
 wire('btnResume', resumeRace);
+wire('btnStayRace', () => showLeave(false));
+wire('btnLeaveRace', () => { showLeave(false); showMenu(); });
 wire('btnRestart', () => startLevel(level.n));
 wire('btnMenu', showMenu);
 wire('btnRetry', () => startLevel(level.n));

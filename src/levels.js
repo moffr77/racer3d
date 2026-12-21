@@ -55,12 +55,13 @@ function levelName(i, tier) {
 export function loadProgress() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return { unlocked: 1, stars: {} };
+    if (!raw) return { unlocked: 1, stars: {}, best: {} };
     const p = JSON.parse(raw);
-    if (!p || typeof p.unlocked !== 'number') return { unlocked: 1, stars: {} };
-    return { unlocked: p.unlocked, stars: p.stars || {} };
+    if (!p || typeof p.unlocked !== 'number') return { unlocked: 1, stars: {}, best: {} };
+    // best is new: a save written before it simply has no times yet
+    return { unlocked: p.unlocked, stars: p.stars || {}, best: p.best || {} };
   } catch (e) {
-    return { unlocked: 1, stars: {} };
+    return { unlocked: 1, stars: {}, best: {} };
   }
 }
 

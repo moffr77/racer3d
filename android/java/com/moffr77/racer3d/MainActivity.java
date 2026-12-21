@@ -10,9 +10,15 @@ import android.view.WindowManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.ValueCallback;
 import android.webkit.WebViewClient;
 
 public class MainActivity extends Activity {
+    // Asked once per back press. A page that never loaded, or one whose script
+    // threw, answers 'exit' so the app can always be closed.
+    private static final String BACK_JS =
+        "(function(){try{return String(window.__racerBack?window.__racerBack():'exit');}catch(e){return 'exit';}})()";
+
     private WebView web;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -79,8 +85,38 @@ public class MainActivity extends Activity {
         hideSystemUi();
     }
 
+    // The back key belongs to the game. Calling finish() here quit the app in
+    // the middle of a race: the run was lost to a thumb on the wrong edge of the
+    // phone. So every press is offered to the page first, and only the page's
+    // answer 'exit' closes the activity. The page pauses the race, closes a card
+    // or steps back to the level list, and says what it did.
+    private boolean backPending;
+
     @Override
     public void onBackPressed() {
-        finish();
+        if (web == null) {
+            finish();
+            return;
+        }
+        // A page that cannot answer must never trap the player inside the app:
+        // a second press while the first is still unanswered exits.
+        if (backPending) {
+            finish();
+            return;
+        }
+        backPending = true;
+        try {
+            web.evaluateJavascript(BACK_JS, new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    backPending = false;
+                    String state = value == null ? "" : value.replace("\"", "");
+                    if (state.isEmpty() || state.equals("exit")) finish();
+                }
+            });
+        } catch (Throwable t) {
+            backPending = false;
+            finish();
+        }
     }
 }

@@ -193,9 +193,13 @@ function finish(win, timedOut) {
     progress.unlocked = Math.max(progress.unlocked, Math.min(level.n + 1, LEVELS.length));
     saveProgress(progress);
   }
+  const prevBest = progress.best[level.n] || 0;
+  const record = won && (!prevBest || race.time < prevBest);
+  if (record) { progress.best[level.n] = race.time; saveProgress(progress); }
   const t = $('rTitle');
   if (t) t.textContent = timedOut ? 'خلص الوقت' : !won ? 'حاول تاني'
-    : level.n === LEVELS.length ? 'أنهيت كل المراحل!' : (stars >= 2 ? 'خلصت السباق!' : 'خلصت المرحلة');
+    : record ? 'رقم جديد!'
+      : level.n === LEVELS.length ? 'أنهيت كل المراحل!' : (stars >= 2 ? 'خلصت السباق!' : 'خلصت المرحلة');
   const st = $('rStars');
   if (st) st.innerHTML = starsHtml(stars);
   const pos = $('rPos');
@@ -763,6 +767,7 @@ function buildGrid() {
   for (const L of LEVELS) {
     const locked = L.n > progress.unlocked;
     const st = progress.stars[L.n] || 0;
+    const bt = progress.best[L.n] || 0;
     const d = document.createElement('div');
     d.className = 'lv t' + L.tier + (locked ? ' locked' : '') +
       (L.n === progress.unlocked ? ' next' : '') + (st ? ' done' : '');
@@ -774,7 +779,7 @@ function buildGrid() {
     d.innerHTML = '<div class="scrim"></div>'
       + '<div class="tierTag">' + (tierName[L.tier - 1] || '') + '</div>'
       + '<div class="n">' + ar(L.n) + '</div>'
-      + '<div class="meta"><span class="t">' + chal + '</span>'
+      + '<div class="meta"><span class="t">' + (bt ? 'أفضل ' + scoreClock(bt) : chal) + '</span>'
       + '<span class="stars">' + starsHtml(st) + '</span></div>'
       + (locked ? '<div class="lock">' + lockSvg + '</div>' : '');
     if (!locked) d.addEventListener('click', () => startLevel(L.n));
@@ -849,6 +854,11 @@ if (btnPause) btnPause.addEventListener('click', () => {
   race.mode = 'paused';
   if (elPause) elPause.classList.add('show');
 });
+// leaving the app pauses the race here too: it must not run on without the player
+addEventListener('visibilitychange', () => {
+  if (document.hidden && race.mode === 'race') { race.mode = 'paused'; if (elPause) elPause.classList.add('show'); }
+});
+
 const btnResume = $('btnResume');
 if (btnResume) btnResume.addEventListener('click', () => {
   if (elPause) elPause.classList.remove('show');

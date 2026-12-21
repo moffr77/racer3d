@@ -1078,6 +1078,7 @@ function renderLevels() {
   for (const lv of levels) {
     const locked = lv.n > progress.unlocked;
     const st = progress.stars[lv.n] || 0;
+    const bt = progress.best[lv.n] || 0;
     const d = document.createElement('div');
     d.className = 'lv t' + lv.tier + (locked ? ' locked' : '') +
       (lv.n === progress.unlocked ? ' next' : '') + (st ? ' done' : '');
@@ -1091,7 +1092,7 @@ function renderLevels() {
     d.innerHTML = '<div class="scrim"></div>' +
       '<div class="tierTag">' + (tierName[lv.tier - 1] || '') + '</div>' +
       '<div class="n">' + ar(lv.n) + '</div>' +
-      '<div class="meta"><span class="t">' + chal + '</span>' +
+      '<div class="meta"><span class="t">' + (bt ? 'أفضل ' + scoreClock(bt) : chal) + '</span>' +
       '<span class="stars">' + starsHtml(st) + '</span></div>' +
       (locked ? '<div class="lock">' + lockSvg + '</div>' : '');
     if (!locked) d.addEventListener('pointerdown', (e) => {
@@ -1182,12 +1183,18 @@ function finishLevel() {
     progress.unlocked = Math.max(progress.unlocked, Math.min(level.n + 1, levels.length));
     saveProgress(progress);
   }
+  // a star count alone never told the player whether they got faster: the level
+  // keeps its best time, and a run that beats it is announced
+  const prevBest = progress.best[level.n] || 0;
+  const record = won && (!prevBest || race.time < prevBest);
+  if (record) { progress.best[level.n] = race.time; saveProgress(progress); }
   // "نجحت" only when the run actually earned it: last place on a level whose
   // target is just to finish still passes the level, but it is not a win.
   const title = race.timedOut ? 'خلص الوقت'
     : !won ? 'حاول تاني'
-      : level.n === levels.length ? 'أنهيت كل المراحل!'
-        : (stars >= 2 ? 'خلصت السباق!' : 'خلصت المرحلة');
+      : record ? 'رقم جديد!'
+        : level.n === levels.length ? 'أنهيت كل المراحل!'
+          : (stars >= 2 ? 'خلصت السباق!' : 'خلصت المرحلة');
   elRTitle.textContent = title;
   elRStars.innerHTML = starsHtml(stars);
   elRPos.textContent = ar(race.position) + '/' + ar(level.rivals + 1);
@@ -1227,6 +1234,12 @@ function backStep() {
   return 'exit';
 }
 window.__racer3dBack = backStep;
+
+// A phone call or an app switch must not cost the run: the moment the page is
+// hidden the race pauses itself, so the player comes back to the same corner.
+addEventListener('visibilitychange', () => {
+  if (document.hidden && race.mode === 'race') pauseRace();
+});
 
 function pauseRace() {
   if (race.mode !== 'race') return;

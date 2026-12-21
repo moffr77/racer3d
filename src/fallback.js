@@ -800,7 +800,7 @@ function bindHold(el, on, off) {
   el.addEventListener('pointerdown', down);
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
-  el.addEventListener('pointerleave', up);
+  // a finger that drifts a little keeps the press: no pointerleave
 }
 bindHold($('padL'), () => { input.raw = -1; }, () => { if (input.raw < 0) input.raw = 0; });
 bindHold($('padR'), () => { input.raw = 1; }, () => { if (input.raw > 0) input.raw = 0; });

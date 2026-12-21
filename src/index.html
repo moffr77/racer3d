@@ -95,47 +95,34 @@
   #time .tcs{font-size:.82em;color:#e9dcc2}
   #time.low{color:#ff9a86}
 
-  /* touch controls */
-  .zone{position:absolute;pointer-events:auto;touch-action:none}
+  /* Touch controls.
+     Fixed px, not vmin: a 320px phone and a 360px phone get the same thumb
+     target, and every one of them is at least 80x80 — a control you have to
+     aim at is a control you lose a race to. Each one has its own colour and a
+     written label, so it reads at a glance and never looks like the others. */
+  .zone{position:absolute;pointer-events:auto;touch-action:none;z-index:6}
   #steerZone{left:calc(10px + env(safe-area-inset-left));bottom:calc(10px + env(safe-area-inset-bottom));
-    width:21vmin;height:21vmin;border-radius:50%;direction:ltr}
-  #wheel{position:absolute;inset:0;border-radius:50%;transition:transform .08s linear;
-    background:radial-gradient(circle at 50% 45%,rgba(58,46,24,.85),rgba(14,10,5,.92) 62%,rgba(4,3,1,.95));
-    border:2px solid rgba(245,210,120,.35);box-shadow:0 0 26px rgba(190,140,40,.2),inset 0 0 30px rgba(0,0,0,.7)}
-  #wheel:before{content:"";position:absolute;inset:22%;border-radius:50%;
-    border:2px solid rgba(245,210,120,.25);background:radial-gradient(circle,rgba(30,23,11,.9),rgba(6,8,14,.95))}
-  #wheel:after{content:"";position:absolute;left:50%;top:50%;width:26%;height:26%;transform:translate(-50%,-50%);
-    border-radius:50%;background:radial-gradient(circle,#3a2f18,#191307);border:1px solid rgba(245,210,120,.4)}
-  .half{position:absolute;top:0;bottom:0;width:50%;display:flex;align-items:center;justify-content:center;
-    color:#f2e4c0;z-index:2}
-  .half svg{width:5.2vmin;height:5.2vmin;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 8px rgba(240,198,92,.5))}
-  #padL{left:0;border-radius:50% 0 0 50%}
-  #padR{right:0;border-radius:0 50% 50% 0}
-  .half.on{background:rgba(240,198,92,.18);color:#fff}
-
-  #gasZone{right:calc(10px + env(safe-area-inset-right));bottom:calc(10px + env(safe-area-inset-bottom));
-    width:24vmin;height:30vmin;display:flex;align-items:flex-end;justify-content:flex-end}
-  #brakeZone{right:calc(14px + 25vmin + env(safe-area-inset-right));bottom:calc(10px + env(safe-area-inset-bottom));
-    width:20vmin;height:26vmin;display:flex;align-items:flex-end;justify-content:center}
-  .btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.2vmin;
-    border-radius:var(--r-md);font-weight:800;color:#fdf6e6;touch-action:none;
-    border:2px solid rgba(245,210,120,.45);
-    background:linear-gradient(180deg,rgba(34,26,12,.82),rgba(12,9,4,.9));
-    box-shadow:0 6px 20px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,236,180,.2);
-    transition:transform .07s,box-shadow .07s,border-color .07s}
-  .btn .ico{width:6.4vmin;height:6.4vmin;display:flex;align-items:center;justify-content:center;color:#ffd98a}
-  .btn .ico svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-  .btn .ico svg .fill{fill:currentColor;stroke:none}
-  .btn .txt{font-size:2.2vmin;letter-spacing:.08em}
-  .btn.on{border-color:#ffdb92;box-shadow:0 0 26px rgba(240,198,92,.55),inset 0 0 20px rgba(240,198,92,.25);transform:scale(.97)}
-  #btnGas{width:22vmin;height:26vmin;border-color:rgba(120,255,190,.42);
-    background:linear-gradient(180deg,rgba(16,50,40,.85),rgba(4,12,10,.9))}
-  #btnGas .ico{font-size:6.6vmin;color:#8affc8;text-shadow:0 0 16px rgba(90,255,180,.6)}
-  #btnGas.down{transform:scale(.94);box-shadow:inset 0 0 26px rgba(80,255,160,.55),0 0 20px rgba(80,255,160,.5)}
-  #btnBrake.down{transform:scale(.94);box-shadow:inset 0 0 26px rgba(255,80,120,.55),0 0 20px rgba(255,80,120,.5)}
-  #btnBrake{width:18vmin;height:20vmin;border-color:rgba(255,110,130,.42);color:#ffd0d8;
-    background:linear-gradient(180deg,rgba(52,14,22,.85),rgba(12,4,8,.9))}
-  #btnBrake .ico{color:#ff7b93;text-shadow:0 0 16px rgba(255,90,120,.6)}
+    display:flex;gap:10px;direction:ltr}
+  .ctl{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+    width:80px;height:80px;border-radius:20px;font-weight:800;touch-action:none;
+    border:3px solid var(--c);color:var(--c);
+    background:linear-gradient(180deg,rgba(12,10,7,.80),rgba(4,3,2,.88));
+    box-shadow:0 8px 22px rgba(0,0,0,.65),inset 0 0 18px rgba(0,0,0,.45);
+    -webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;
+    transition:transform .06s,box-shadow .06s,border-color .06s,background .06s}
+  .ctl .ico{width:34px;height:34px;display:flex;align-items:center;justify-content:center}
+  .ctl .ico svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+  .ctl .ico svg .fill{fill:currentColor;stroke:none}
+  .ctl .txt{font-size:13px;letter-spacing:.02em;color:#f8efdc}
+  .ctl.on,.ctl.down{transform:scale(.96);border-color:#fff;
+    box-shadow:0 0 0 2px var(--c),0 0 26px var(--c),inset 0 0 22px rgba(255,255,255,.14)}
+  .ctlL{--c:#7cc4ff}
+  .ctlR{--c:#ffd166}
+  .ctlGas{--c:#4ade80;width:88px;height:100px}
+  .ctlBrake{--c:#ff6b81;width:88px;height:88px}
+  #gasZone{right:calc(10px + env(safe-area-inset-right));bottom:calc(10px + env(safe-area-inset-bottom))}
+  #brakeZone{right:calc(10px + env(safe-area-inset-right));bottom:calc(118px + env(safe-area-inset-bottom))}
+  #btnGas .ico{width:38px;height:38px}
 
   /* toast */
   #toast{position:absolute;left:50%;top:calc(80px + env(safe-area-inset-top));transform:translate(-50%,-8px);
@@ -341,13 +328,12 @@
   </div>
 
   <div id="steerZone" class="zone">
-    <div id="wheel"></div>
-    <div id="padL" class="half"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4 7 12l8 8"/></svg></div>
-    <div id="padR" class="half"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4l8 8-8 8"/></svg></div>
+    <div id="padL" class="ctl ctlL"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4 7 12l8 8"/></svg></span><span class="txt">شمال</span></div>
+    <div id="padR" class="ctl ctlR"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4l8 8-8 8"/></svg></span><span class="txt">يمين</span></div>
   </div>
 
-  <div id="brakeZone" class="zone"><div id="btnBrake" class="btn"><div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="11" height="14" rx="3.2"/><path d="M9.6 9.6h4.8v4.8H9.6z" class="fill"/></svg></div><div class="txt">فرامل</div></div></div>
-  <div id="gasZone" class="zone"><div id="btnGas" class="btn"><div class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="11" height="14" rx="3.2"/><path d="M9.6 8.6h4.8M9.6 12h4.8M9.6 15.4h4.8"/></svg></div><div class="txt">بنزين</div></div></div>
+  <div id="brakeZone" class="zone"><div id="btnBrake" class="ctl ctlBrake"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="11" height="14" rx="3.2"/><path d="M9.6 9.6h4.8v4.8H9.6z" class="fill"/></svg></span><span class="txt">فرامل</span></div></div>
+  <div id="gasZone" class="zone"><div id="btnGas" class="ctl ctlGas"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="11" height="14" rx="3.2"/><path d="M9.6 8.6h4.8M9.6 12h4.8M9.6 15.4h4.8"/></svg></span><span class="txt">بنزين</span></div></div>
 
   <div id="toast"></div>
   <div id="countdown"><span id="countTxt"></span></div>

@@ -164,6 +164,7 @@ function startLevel(n) {
   elLevel.classList.remove('show');
   elPause.classList.remove('show');
   elResult.classList.remove('show');
+  if (typeof showLeave === 'function') showLeave(false);
   if (elCount) elCount.classList.add('on');
   if (elCountTxt) { elCountTxt.textContent = '3'; elCountTxt.classList.remove('go'); }
   hud();
@@ -173,6 +174,7 @@ function showMenu() {
   race.mode = 'menu';
   elPause.classList.remove('show');
   elResult.classList.remove('show');
+  if (typeof showLeave === 'function') showLeave(false);
   elLevel.classList.add('show');
   if (elCount) elCount.classList.remove('on');
   buildGrid();
@@ -813,6 +815,34 @@ addEventListener('keyup', (e) => {
   else if (e.key === 'ArrowDown') input.brake = false;
 });
 
+// ---------------------------------------------------------------- back key
+// Same rule as the 3D mode: back pauses a race instead of quitting the app,
+// and the second press asks before the run is thrown away.
+const elLeave = $('leaveScreen');
+const elGlLost = $('glLost');
+
+function showLeave(on) {
+  if (elLeave) elLeave.classList.toggle('show', !!on);
+}
+
+function backStep() {
+  if (elGlLost && elGlLost.classList.contains('show')) return 'exit';
+  if (elLeave && elLeave.classList.contains('show')) { showLeave(false); return 'paused'; }
+  if (race.mode === 'race') {
+    race.mode = 'paused';
+    if (elPause) elPause.classList.add('show');
+    return 'paused';
+  }
+  if (race.mode === 'paused') { showLeave(true); return 'paused'; }
+  if (race.mode === 'done') { showMenu(); return 'menu'; }
+  return 'exit';
+}
+
+const btnStayRace = $('btnStayRace');
+if (btnStayRace) btnStayRace.addEventListener('click', () => showLeave(false));
+const btnLeaveRace = $('btnLeaveRace');
+if (btnLeaveRace) btnLeaveRace.addEventListener('click', () => { showLeave(false); showMenu(); });
+
 const btnPause = $('btnPause');
 if (btnPause) btnPause.addEventListener('click', () => {
   if (race.mode !== 'race') return;
@@ -876,7 +906,7 @@ requestAnimationFrame(frame);
 (function announceSoft() {
   const b = $('btnMode');
   if (b) {
-    b.textContent = 'الوضع: مبسّط';
+    b.textContent = 'الوضع: مبسط';
     b.classList.add('flash');
     setTimeout(() => b.classList.remove('flash'), 1800);
   }
@@ -884,6 +914,7 @@ requestAnimationFrame(frame);
 
 window.__soft = {
   start: startLevel,
+  back: backStep,
   autopilot: (on) => { autopilot = !!on; },
   car, race, levels: LEVELS,
   info: () => ({ mode: race.mode, speed: car.speed, lap: car.lap, idx: car.idx, onRoad: car.onRoad, position: race.position, time: race.time, len: TRACK_LEN, count: COUNT }),

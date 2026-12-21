@@ -225,6 +225,7 @@
     background:linear-gradient(180deg,rgba(20,16,11,.98),rgba(8,6,4,.99));
     border:1px solid var(--line);box-shadow:var(--shadow)}
   .card h2{font-size:clamp(16px,3.6vmin,24px);font-weight:800;letter-spacing:.02em;color:var(--cream);margin-bottom:1.1vmin}
+  .card p.note{font-size:clamp(13px,2.7vmin,16px);line-height:1.75;color:var(--muted);margin:0 auto 1.4vmin;max-width:62vmin}
   .bigStars{font-size:7vmin;letter-spacing:.6vmin;color:#5a4a22;margin:1vmin 0 1.6vmin;
     -webkit-text-stroke:1px rgba(240,198,92,.35)}
   .bigStars i{font-style:normal;color:#ffd166;-webkit-text-stroke:0;
@@ -359,7 +360,7 @@
       <div class="sub">اختر المرحلة</div>
     </div>
     <div class="sub" id="progressTxt">0 / 50</div>
-    <button class="act ghost" id="btnMode">الوضع: مبسّط</button>
+    <button class="act ghost" id="btnMode">الوضع: مبسط</button>
     <button class="act ghost gear" id="btnSettings">الإعدادات</button>
   </div>
   <div id="levelGrid"></div>
@@ -376,10 +377,22 @@
       <div><span>الدقة (عرض × ارتفاع)</span><b id="perfRes">-</b></div>
     </div>
     <div class="actions grid2">
-      <button class="act" id="btnResume">كمّل</button>
+      <button class="act" id="btnResume">كمل</button>
       <button class="act ghost" id="btnRestart">إعادة</button>
       <button class="act ghost" id="btnSettings2">الإعدادات</button>
       <button class="act ghost" id="btnMenu">المراحل</button>
+    </div>
+  </div>
+</div>
+
+<!-- leaving a race is a decision, not a side effect of a thumb on the back key -->
+<div id="leaveScreen" class="overlay">
+  <div class="card">
+    <h2>تسيب السباق؟</h2>
+    <p class="note">السباق اللي جاري هيتلغي وهترجع للمراحل. النجوم اللي كسبتها قبل كده محفوظة.</p>
+    <div class="actions grid2">
+      <button class="act" id="btnStayRace">كمل السباق</button>
+      <button class="act ghost" id="btnLeaveRace">اطلع للمراحل</button>
     </div>
   </div>
 </div>
@@ -428,8 +441,8 @@
     <p class="fatalMsg" id="errMsg">التطبيق محتاج WebGL لتشغيل الرسومات ثلاثية الأبعاد.</p>
     <details id="errDetailBox"><summary>تفاصيل تقنية</summary><pre id="errDetail"></pre></details>
     <div class="actions">
-      <button class="act" id="btnRetryGL">جرّب تاني</button>
-      <button class="act ghost" id="btnSoftMode">شغّل الوضع المبسّط</button>
+      <button class="act" id="btnRetryGL">جرب تاني</button>
+      <button class="act ghost" id="btnSoftMode">شغل الوضع المبسط</button>
     </div>
   </div>
 </div>
@@ -439,8 +452,8 @@
     <h2>الرسومات وقفت مؤقتًا</h2>
     <p class="fatalMsg">التطبيق بيحاول يرجّع الرسم. اللعبة واقفة لحد ما يرجع، ومفيش أي تقدم بيضيع.</p>
     <div class="actions">
-      <button class="act" id="btnGLRetry">جرّب تاني</button>
-      <button class="act ghost" id="btnGLSoft">الوضع المبسّط</button>
+      <button class="act" id="btnGLRetry">جرب تاني</button>
+      <button class="act ghost" id="btnGLSoft">الوضع المبسط</button>
     </div>
   </div>
 </div>
@@ -474,6 +487,20 @@
       if (hud) hud.style.display = 'none';
     }
     window.__racerFatal = fatal;
+
+    // The back key belongs to the game, not to the activity: MainActivity asks
+    // this one function what a press should do, and only the answer 'exit'
+    // closes the app. Everything else is handled here: pause the race, close a
+    // card, step back to the level list. One entry point for both renderers,
+    // because the player cannot tell which one is running and should not have
+    // to: whichever mode registered itself gets the press.
+    window.__racerBack = function () {
+      try {
+        if (window.__soft && typeof window.__soft.back === 'function') return String(window.__soft.back());
+        if (typeof window.__racer3dBack === 'function') return String(window.__racer3dBack());
+      } catch (e) { return 'exit'; }
+      return 'exit';
+    };
 
     function startSoft() {
       if (window.__racerSoftTrying) return;

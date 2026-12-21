@@ -409,7 +409,8 @@ function bindPad(el, role, visual) {
   el.addEventListener('pointerdown', down);
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
-  el.addEventListener('pointerleave', up);
+  // No pointerleave: a thumb that rolls two pixels off the button keeps the
+  // press. The pointer is captured, so the release still arrives here.
   el.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 bindPad(document.getElementById('padL'), 'left');
